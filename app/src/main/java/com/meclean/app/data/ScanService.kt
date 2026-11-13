@@ -48,7 +48,7 @@ class ScanService : Service() {
                         if (app.settings.state.value.notifyWhenDone) postDone(p)
                         stopForegroundAndSelf()
                     }
-                    ScanPhase.CANCELLED, ScanPhase.ERROR -> stopForegroundAndSelf()
+                    ScanPhase.CANCELLED, ScanPhase.ERROR, ScanPhase.IDLE -> stopForegroundAndSelf()
                     else -> notificationManager().notify(NOTIF_ID, buildProgress(p))
                 }
             }

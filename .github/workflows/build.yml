@@ -88,14 +88,16 @@ jobs:
             --ks-key-alias "$KEY_ALIAS" \
             --ks-pass env:KEYSTORE_PASSWORD \
             --key-pass env:KEY_PASSWORD \
-            --out "App-$VN.apk" "$RUNNER_TEMP/aligned.apk"
-          "$BT/apksigner" verify --print-certs "App-$VN.apk" > "$RUNNER_TEMP/certs.txt"
+            --out "MeClean-$VN.apk" "$RUNNER_TEMP/aligned.apk"
+          "$BT/apksigner" verify --print-certs "MeClean-$VN.apk" > "$RUNNER_TEMP/certs.txt"
           FP=$(grep -i 'certificate SHA-256 digest' "$RUNNER_TEMP/certs.txt" | head -1 | sed 's/.*: //')
-          SIZE=$(stat -c%s "App-$VN.apk")
+          SIZE=$(stat -c%s "MeClean-$VN.apk")
+          echo "SIGNING_SHA256: $FP"
+          echo "SIGNED_APK: MeClean-$VN.apk $SIZE bytes"
           rm -f "$RUNNER_TEMP/release.jks"
           {
             echo "## MeClean $VN"
-            echo "- APK: App-$VN.apk"
+            echo "- APK: MeClean-$VN.apk"
             echo "- Size: $SIZE bytes ($((SIZE / 1024)) KB)"
             echo "- Signing key SHA-256: \`$FP\`"
             echo ""
@@ -107,7 +109,7 @@ jobs:
         run: |
           set -euo pipefail
           VN="$VERSION_NAME"
-          APK="App-$VN.apk"
+          APK="MeClean-$VN.apk"
           gh release delete "v$VN" --cleanup-tag --yes || true
           gh release create "v$VN" "$APK" --target "${{ github.sha }}" --title "MeClean $VN" --notes "MeClean $VN" --latest
           gh release delete latest --cleanup-tag --yes || true

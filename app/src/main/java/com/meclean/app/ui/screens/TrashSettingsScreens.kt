@@ -1,5 +1,6 @@
 package com.meclean.app.ui.screens
 
+import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -55,7 +56,6 @@ import com.meclean.app.ui.PrimaryButton
 import com.meclean.app.ui.TabScaffold
 import com.meclean.app.ui.Thumb
 import com.meclean.app.ui.theme.LocalPalette
-import java.io.File
 import kotlin.math.roundToInt
 
 @Composable
@@ -87,7 +87,11 @@ fun TrashScreen(vm: MainViewModel, onTab: (String) -> Unit) {
             Spacer(Modifier.height(12.dp))
             GlassCard(Modifier.fillMaxWidth(), corner = 18.dp, padding = 12.dp) {
                 Text(
-                    "รูปในถังขยะจะถูกลบถาวรอัตโนมัติเมื่อครบ 30 วัน พื้นที่เก็บข้อมูลจะว่างจริงหลังลบถาวร",
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        "ใช้ถังขยะของระบบ Android รวมรูปที่ลบจากแอปอื่นด้วย ระบบลบถาวรเองเมื่อครบกำหนด (ประมาณ 30 วัน) พื้นที่จะว่างจริงหลังลบถาวร"
+                    } else {
+                        "รูปในถังขยะจะถูกลบถาวรอัตโนมัติเมื่อครบ 30 วัน พื้นที่เก็บข้อมูลจะว่างจริงหลังลบถาวร"
+                    },
                     color = p.muted, fontSize = 13.sp, lineHeight = 19.sp,
                 )
             }
@@ -112,7 +116,7 @@ fun TrashScreen(vm: MainViewModel, onTab: (String) -> Unit) {
                                 .border(BorderStroke(if (isSel) 3.dp else 1.dp, if (isSel) p.accent else p.cardBorder), shape)
                                 .clickable(role = Role.Checkbox) { vm.toggleTrashSelect(t.id) },
                         ) {
-                            Thumb(File(t.filePath), Modifier.fillMaxSize(), sizePx = 300)
+                            Thumb(t.thumbModel, Modifier.fillMaxSize(), sizePx = 300)
                             Badge(
                                 "เหลือ ${t.daysLeft(now)} วัน",
                                 Color(0xEBFFFFFF), Color(0xFF3B2FA0),
@@ -248,7 +252,7 @@ fun SettingsScreen(vm: MainViewModel, onTab: (String) -> Unit) {
                 )
             }
             Text(
-                "MeClean 1.0 · ทำงานในเครื่อง ไม่อัปโหลดรูป",
+                "MeClean 1.1 · ทำงานในเครื่อง ไม่อัปโหลดรูป",
                 color = p.muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 4.dp),
             )
         }

@@ -12,10 +12,23 @@ data class TrashItem(
     val sizeBytes: Long,
     val trashedAtMs: Long,
     val dateTakenMs: Long,
-    /** absolute path of the copy inside app-private storage */
+    /** absolute path of the copy inside app-private storage ("" for system-trash items) */
     val filePath: String,
+    /** content:// URI when the item lives in the Android system trash (API 30+), else null */
+    val contentUri: String? = null,
+    /** system trash: when Android deletes it for good (ms). 0 = use trashedAtMs + keepDays */
+    val expiresAtMs: Long = 0L,
 ) {
+    val isSystem: Boolean get() = contentUri != null
+
+    /** What the UI loads as a thumbnail. */
+    val thumbModel: Any get() = contentUri ?: java.io.File(filePath)
+
     fun daysLeft(nowMs: Long, keepDays: Int = 30): Int {
+        if (expiresAtMs > 0L) {
+            val left = (expiresAtMs - nowMs + 86_399_999L) / 86_400_000L
+            return left.toInt().coerceAtLeast(0)
+        }
         val ageDays = ((nowMs - trashedAtMs) / 86_400_000L).toInt()
         return (keepDays - ageDays).coerceAtLeast(0)
     }

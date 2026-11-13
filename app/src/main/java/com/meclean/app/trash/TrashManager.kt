@@ -165,7 +165,10 @@ class TrashManager(private val context: Context) : TrashStore {
                 }
             }
             val actual = tmp.length()
-            if (copied <= 0L || copied != actual || (image.sizeBytes > 0L && copied != image.sizeBytes)) {
+            // A 0-byte file is valid junk to trash, but only if the real file is verifiably empty
+            // (MediaStore SIZE can be stale); any other empty copy is a failed read.
+            val emptyOk = copied == 0L && image.sizeBytes <= 0L && realSizeOf(image.uri) == 0L
+            if ((copied <= 0L && !emptyOk) || copied != actual || (image.sizeBytes > 0L && copied != image.sizeBytes)) {
                 tmp.delete()
                 return false
             }
@@ -522,6 +525,15 @@ class TrashManager(private val context: Context) : TrashStore {
             )?.use { it.moveToFirst() } ?: false
         } catch (e: Exception) {
             false
+        }
+    }
+
+    /** Size reported by the file descriptor of [uriString], or -1 if it cannot be read. */
+    private fun realSizeOf(uriString: String): Long {
+        return try {
+            appContext.contentResolver.openFileDescriptor(Uri.parse(uriString), "r")?.use { it.statSize } ?: -1L
+        } catch (e: Exception) {
+            -1L
         }
     }
 

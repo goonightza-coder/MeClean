@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.content.IntentSender
+import android.net.Uri
 import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -16,27 +17,41 @@ import com.meclean.app.model.MatchKind
 import com.meclean.app.model.MediaImage
 import com.meclean.app.model.ScanSettings
 import com.meclean.app.scan.MediaStoreReader
+import com.meclean.app.trash.SystemTrash
 import com.meclean.app.trash.TrashItem
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 sealed interface UiEvent {
-    class LaunchDelete(val sender: IntentSender) : UiEvent
+    /** Show a system confirmation dialog; its result must be passed to [MainViewModel.onSystemResult]. */
+    class LaunchSystem(val sender: IntentSender) : UiEvent
     class Message(val text: String) : UiEvent
     object GoDone : UiEvent
 }
 
-data class LastBatch(val batchId: Long, val count: Int, val bytes: Long, val undone: Boolean = false)
+/**
+ * The last "move to trash". [system] = Android system trash (API 30+), undone with a
+ * restore request on [uris]. Otherwise [batchId] is a batch of the app-private trash.
+ */
+data class LastBatch(
+    val batchId: Long,
+    val count: Int,
+    val bytes: Long,
+    val undone: Boolean = false,
+    val system: Boolean = false,
+    val uris: List<String> = emptyList(),
+)
+
+private enum class PendingAction { TRASH_SYSTEM, DELETE_ORIGINALS, UNDO_SYSTEM, RESTORE_SYSTEM, PURGE_SYSTEM }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as MeCleanApp
@@ -71,15 +86,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
-    private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 8)
-    val events: SharedFlow<UiEvent> = _events.asSharedFlow()
+    /** Buffered channel: an event sent while the screen is being recreated waits instead of being lost. */
+    private val _events = Channel<UiEvent>(Channel.BUFFERED)
+    val events: Flow<UiEvent> = _events.receiveAsFlow()
 
     val selectedBytes: StateFlow<Long> = combine(result, _selected) { r, sel ->
         r?.groups?.sumOf { g -> g.items.filter { it.image.id in sel }.sumOf { it.image.sizeBytes } } ?: 0L
     }.stateIn(viewModelScope, SharingStarted.Eagerly, 0L)
 
+    // state of the system dialog / app-trash batch currently in flight (guarded by _busy)
+    private var pendingAction: PendingAction? = null
     private var pendingBatchId: Long = 0L
     private var pendingImages: List<MediaImage> = emptyList()
+    private var pendingTrashIds: List<Long> = emptyList()
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -89,20 +108,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun send(e: UiEvent) {
+        _events.trySend(e)
+    }
+
+    private fun message(text: String) = send(UiEvent.Message(text))
+
     // ---------- scan ----------
 
+    /** Must be called from the UI (main thread, app in foreground) so the foreground service may start. */
     fun startScan() {
         if (repo.isRunning) return
         repo.prepare()
+        val ctx: Context = app
+        // Start the foreground service right away, while the app is certainly in the foreground
+        // (Android 12+ forbids starting it from the background). It stops itself on IDLE/DONE.
+        try {
+            ContextCompat.startForegroundService(ctx, Intent(ctx, ScanService::class.java))
+        } catch (e: Exception) {
+            // scan still runs; only the notification / background keep-alive is missing
+        }
         viewModelScope.launch(Dispatchers.IO) {
-            val ctx: Context = app
             val s = settings.value
-            val all = MediaStoreReader.listBuckets(ctx).map { it.first }
+            val all = runCatching { MediaStoreReader.listBuckets(ctx).map { it.first } }.getOrDefault(emptyList())
             val included: Set<String> =
                 if (s.excludedBuckets.isEmpty()) emptySet() else all.filter { it !in s.excludedBuckets }.toSet()
             if (s.excludedBuckets.isNotEmpty() && included.isEmpty()) {
                 repo.reset()
-                _events.tryEmit(UiEvent.Message("ยังไม่ได้เลือกโฟลเดอร์ที่จะสแกน (ตั้งค่า)"))
+                message("ยังไม่ได้เลือกโฟลเดอร์ที่จะสแกน (ตั้งค่า)")
                 return@launch
             }
             _selected.value = emptySet()
@@ -114,9 +147,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     keepRules = s.keepRules,
                 )
             )
-            withContext(Dispatchers.Main) {
-                ContextCompat.startForegroundService(ctx, Intent(ctx, ScanService::class.java))
-            }
         }
     }
 
@@ -138,21 +168,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearSelection() { _selected.value = emptySet() }
 
-    /** Select every non-recommended item of every duplicate group (blurry images are never auto-selected). */
+    /**
+     * One-tap auto select covers ONLY byte-identical (EXACT) groups. Similar / AI groups can hold
+     * different photos that merely look alike, so they must be reviewed group by group.
+     * Existing manual picks in other groups are kept.
+     */
     fun autoSelect() {
         val r = result.value ?: return
-        val ids = HashSet<Long>()
+        val ids = _selected.value.toHashSet()
         for (g in r.groups) {
-            if (g.kind == MatchKind.BLURRY) continue
-            for (it in g.items) if (!it.recommendedKeep) ids.add(it.image.id)
+            if (g.kind != MatchKind.EXACT) continue
+            for (it in g.items) {
+                if (it.recommendedKeep) ids.remove(it.image.id) else ids.add(it.image.id)
+            }
         }
         _selected.value = ids
     }
 
+    /** Select the engine's suggestion for one group (used by the review screen button). */
     fun autoSelectGroup(group: DuplicateGroup) {
         val cur = _selected.value.toMutableSet()
         for (it in group.items) if (it.recommendedKeep) cur.remove(it.image.id) else cur.add(it.image.id)
         _selected.value = cur
+    }
+
+    /** Remove every pick of this group (review screen "skip"). */
+    fun clearGroupSelection(group: DuplicateGroup) {
+        val ids = group.items.map { it.image.id }.toSet()
+        _selected.value = _selected.value - ids
     }
 
     fun groupById(id: Long): DuplicateGroup? = result.value?.groups?.firstOrNull { it.id == id }
@@ -179,88 +222,157 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (images.isEmpty()) return
         _busy.value = true
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Android 11+: system trash, no copy and no extra free space needed
+            try {
+                val sender = SystemTrash.trashRequest(app, images.map { Uri.parse(it.uri) })
+                pendingAction = PendingAction.TRASH_SYSTEM
+                pendingImages = images
+                send(UiEvent.LaunchSystem(sender))
+            } catch (e: Exception) {
+                clearPending()
+                message("ระบบไม่อนุญาตให้ย้ายรูปเข้าถังขยะ: ${e.message}")
+            }
+            return
+        }
+
+        // Android 8-10: copy into the app trash, then delete the originals
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val st = trash.stage(images)
                 if (st.staged.isEmpty()) {
-                    _events.tryEmit(UiEvent.Message("ย้ายเข้าถังขยะไม่สำเร็จ (พื้นที่เก็บข้อมูลไม่พอหรืออ่านไฟล์ไม่ได้)"))
-                    _busy.value = false
+                    message("ย้ายเข้าถังขยะไม่สำเร็จ (พื้นที่เก็บข้อมูลไม่พอหรืออ่านไฟล์ไม่ได้)")
+                    clearPending()
                     return@launch
                 }
-                if (st.failed.isNotEmpty()) {
-                    _events.tryEmit(UiEvent.Message("ข้าม ${st.failed.size} รูปที่คัดลอกไม่สำเร็จ (ไม่ถูกลบ)"))
-                }
+                if (st.failed.isNotEmpty()) message("ข้าม ${st.failed.size} รูปที่คัดลอกไม่สำเร็จ (ไม่ถูกลบ)")
                 pendingBatchId = st.batchId
                 pendingImages = st.staged
-                if (Build.VERSION.SDK_INT >= 30) {
-                    val sender = trash.deleteRequestFor(st.batchId)
-                    if (sender == null) {
-                        trash.rollback(st.batchId)
-                        _events.tryEmit(UiEvent.Message("ระบบไม่อนุญาตให้ลบรูป"))
-                        _busy.value = false
-                    } else {
-                        _events.tryEmit(UiEvent.LaunchDelete(sender))
-                    }
-                } else {
-                    val ok = trash.deleteOriginalsDirect(st.batchId)
-                    finishBatch(allDeleted = ok, mayBePartial = true)
-                }
+                pendingAction = PendingAction.DELETE_ORIGINALS
+                val ok = trash.deleteOriginalsDirect(st.batchId)
+                finishAppTrashBatch(allDeleted = ok)
             } catch (e: Throwable) {
-                _events.tryEmit(UiEvent.Message("เกิดข้อผิดพลาด: ${e.message}"))
-                _busy.value = false
+                message("เกิดข้อผิดพลาด: ${e.message}")
+                clearPending()
             }
         }
     }
 
-    /** Called with the result of the system delete-confirmation dialog (API 30+). */
-    fun onDeleteResult(confirmed: Boolean) {
+    /** Result of any system confirmation dialog launched through [UiEvent.LaunchSystem]. */
+    fun onSystemResult(confirmed: Boolean) {
+        val action = pendingAction
+        if (action == null) {
+            _busy.value = false
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
-            finishBatch(allDeleted = confirmed, mayBePartial = false)
+            try {
+                when (action) {
+                    PendingAction.TRASH_SYSTEM -> {
+                        val images = pendingImages
+                        if (confirmed) {
+                            val ids = images.map { it.id }.toSet()
+                            repo.removeImages(ids)
+                            _selected.value = _selected.value - ids
+                            _lastBatch.value = LastBatch(
+                                batchId = 0L,
+                                count = images.size,
+                                bytes = images.sumOf { it.sizeBytes },
+                                system = true,
+                                uris = images.map { it.uri },
+                            )
+                            refreshTrashInternal()
+                            send(UiEvent.GoDone)
+                        } else {
+                            message("ยกเลิกแล้ว ไม่มีรูปถูกลบ")
+                        }
+                    }
+                    PendingAction.UNDO_SYSTEM -> {
+                        if (confirmed) {
+                            _lastBatch.value = _lastBatch.value?.copy(undone = true)
+                            refreshTrashInternal()
+                            message("กู้คืนแล้ว (สแกนใหม่เพื่อให้แสดงในรายการ)")
+                        }
+                    }
+                    PendingAction.RESTORE_SYSTEM -> {
+                        if (confirmed) {
+                            refreshTrashInternal()
+                            message("กู้คืนแล้ว ${pendingTrashIds.size} รูป")
+                        }
+                    }
+                    PendingAction.PURGE_SYSTEM -> {
+                        if (confirmed) {
+                            refreshTrashInternal()
+                            message("ลบถาวร ${pendingTrashIds.size} รูป")
+                        }
+                    }
+                    PendingAction.DELETE_ORIGINALS -> Unit // not used with a dialog
+                }
+            } finally {
+                clearPending()
+            }
         }
     }
 
-    private suspend fun finishBatch(allDeleted: Boolean, mayBePartial: Boolean) {
+    private suspend fun finishAppTrashBatch(allDeleted: Boolean) {
         val batch = pendingBatchId
         val images = pendingImages
         try {
-            if (allDeleted || mayBePartial) {
-                // mayBePartial (API<30 direct delete): keep the copies even on failure so nothing can be lost
-                trash.commit(batch)
-                if (allDeleted) {
-                    repo.removeImages(images.map { it.id }.toSet())
-                    _selected.value = _selected.value - images.map { it.id }.toSet()
-                    _lastBatch.value = LastBatch(batch, images.size, images.sumOf { it.sizeBytes })
-                    refreshTrashInternal()
-                    _events.tryEmit(UiEvent.GoDone)
-                } else {
-                    refreshTrashInternal()
-                    _events.tryEmit(UiEvent.Message("ลบสำเร็จบางส่วน รูปที่คัดลอกไว้อยู่ในถังขยะ สแกนใหม่เพื่ออัปเดตรายการ"))
-                }
+            // keep the copies even on partial failure so nothing can be lost
+            trash.commit(batch)
+            refreshTrashInternal()
+            if (allDeleted) {
+                val ids = images.map { it.id }.toSet()
+                repo.removeImages(ids)
+                _selected.value = _selected.value - ids
+                _lastBatch.value = LastBatch(batch, images.size, images.sumOf { it.sizeBytes })
+                send(UiEvent.GoDone)
             } else {
-                trash.rollback(batch)
-                _events.tryEmit(UiEvent.Message("ยกเลิกแล้ว ไม่มีรูปถูกลบ"))
+                message("ลบสำเร็จบางส่วน รูปที่คัดลอกไว้อยู่ในถังขยะ สแกนใหม่เพื่ออัปเดตรายการ")
             }
         } finally {
-            pendingBatchId = 0L
-            pendingImages = emptyList()
-            _busy.value = false
+            clearPending()
         }
+    }
+
+    private fun clearPending() {
+        pendingAction = null
+        pendingBatchId = 0L
+        pendingImages = emptyList()
+        pendingTrashIds = emptyList()
+        _busy.value = false
     }
 
     fun undoLast() {
         val b = _lastBatch.value ?: return
         if (b.undone || _busy.value) return
         _busy.value = true
+        if (b.system) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                clearPending()
+                return
+            }
+            try {
+                val sender = SystemTrash.restoreRequest(app, b.uris.map { Uri.parse(it) })
+                pendingAction = PendingAction.UNDO_SYSTEM
+                send(UiEvent.LaunchSystem(sender))
+            } catch (e: Exception) {
+                clearPending()
+                message("กู้คืนไม่สำเร็จ: ${e.message}")
+            }
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val n = trash.undo(b.batchId)
                 _lastBatch.value = b.copy(undone = true)
                 refreshTrashInternal()
-                _events.tryEmit(UiEvent.Message("กู้คืนแล้ว $n รูป (สแกนใหม่เพื่อให้แสดงในรายการ)"))
+                message("กู้คืนแล้ว $n รูป (สแกนใหม่เพื่อให้แสดงในรายการ)")
             } catch (e: Throwable) {
-                _events.tryEmit(UiEvent.Message("กู้คืนไม่สำเร็จ: ${e.message}"))
+                message("กู้คืนไม่สำเร็จ: ${e.message}")
             } finally {
-                _busy.value = false
+                clearPending()
             }
         }
     }
@@ -271,10 +383,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) { refreshTrashInternal() }
     }
 
+    /** System trash (Android 11+) plus any copies left in the app trash (Android 8-10, or MeClean 1.0). */
     private suspend fun refreshTrashInternal() {
-        val items = runCatching { trash.list() }.getOrDefault(emptyList())
+        val appItems = runCatching { trash.list() }.getOrDefault(emptyList())
+        val systemItems = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) SystemTrash.list(app) else emptyList()
+        val items = systemItems + appItems
         _trashItems.value = items
-        _trashSelected.value = _trashSelected.value.filter { id -> items.any { it.id == id } }.toSet()
+        val valid = items.map { it.id }.toHashSet()
+        _trashSelected.value = _trashSelected.value.filter { it in valid }.toSet()
     }
 
     fun toggleTrashSelect(id: Long) {
@@ -286,34 +402,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _trashSelected.value = if (_trashSelected.value.size == all.size) emptySet() else all
     }
 
-    fun restoreSelectedTrash() {
-        val ids = _trashSelected.value.toList()
-        if (ids.isEmpty() || _busy.value) return
-        _busy.value = true
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val n = trash.restore(ids)
-                refreshTrashInternal()
-                _events.tryEmit(UiEvent.Message("กู้คืนแล้ว $n รูป"))
-            } catch (e: Throwable) {
-                _events.tryEmit(UiEvent.Message("กู้คืนไม่สำเร็จ: ${e.message}"))
-            } finally {
-                _busy.value = false
-            }
-        }
+    private fun selectedTrash(): Pair<List<TrashItem>, List<TrashItem>> {
+        val sel = _trashSelected.value
+        val picked = _trashItems.value.filter { it.id in sel }
+        return picked.partition { it.isSystem }
     }
 
-    fun deleteSelectedTrashForever() {
-        val ids = _trashSelected.value.toList()
-        if (ids.isEmpty() || _busy.value) return
+    fun restoreSelectedTrash() = actOnSelectedTrash(restore = true)
+
+    fun deleteSelectedTrashForever() = actOnSelectedTrash(restore = false)
+
+    /**
+     * App-trash items are handled directly; system-trash items need one system dialog.
+     * App items are processed first, then the dialog (if any) is shown.
+     */
+    private fun actOnSelectedTrash(restore: Boolean) {
+        if (_busy.value) return
+        val (systemItems, appItems) = selectedTrash()
+        if (systemItems.isEmpty() && appItems.isEmpty()) return
         _busy.value = true
         viewModelScope.launch(Dispatchers.IO) {
+            var handedToDialog = false
             try {
-                val n = trash.deletePermanently(ids)
-                refreshTrashInternal()
-                _events.tryEmit(UiEvent.Message("ลบถาวร $n รูป"))
+                if (appItems.isNotEmpty()) {
+                    val ids = appItems.map { it.id }
+                    val n = if (restore) trash.restore(ids) else trash.deletePermanently(ids)
+                    refreshTrashInternal()
+                    if (systemItems.isEmpty()) message(if (restore) "กู้คืนแล้ว $n รูป" else "ลบถาวร $n รูป")
+                }
+                if (systemItems.isNotEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val uris = systemItems.mapNotNull { it.contentUri }.map { Uri.parse(it) }
+                    val sender = if (restore) SystemTrash.restoreRequest(app, uris) else SystemTrash.deleteRequest(app, uris)
+                    pendingAction = if (restore) PendingAction.RESTORE_SYSTEM else PendingAction.PURGE_SYSTEM
+                    pendingTrashIds = systemItems.map { it.id }
+                    handedToDialog = true
+                    send(UiEvent.LaunchSystem(sender))
+                }
+            } catch (e: Throwable) {
+                message((if (restore) "กู้คืนไม่สำเร็จ: " else "ลบไม่สำเร็จ: ") + (e.message ?: ""))
+                handedToDialog = false
             } finally {
-                _busy.value = false
+                if (!handedToDialog) clearPending()
             }
         }
     }

@@ -35,7 +35,7 @@ fun AppNav() {
     val start = remember { if (Permissions.mediaGranted(ctx)) "home" else "permission" }
 
     val deleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
-        vm.onDeleteResult(res.resultCode == Activity.RESULT_OK)
+        vm.onSystemResult(res.resultCode == Activity.RESULT_OK)
     }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
         if (Permissions.mediaGranted(ctx)) {
@@ -49,7 +49,11 @@ fun AppNav() {
     LaunchedEffect(Unit) {
         vm.events.collect { e ->
             when (e) {
-                is UiEvent.LaunchDelete -> deleteLauncher.launch(IntentSenderRequest.Builder(e.sender).build())
+                is UiEvent.LaunchSystem -> try {
+                    deleteLauncher.launch(IntentSenderRequest.Builder(e.sender).build())
+                } catch (ex: Exception) {
+                    vm.onSystemResult(false)
+                }
                 is UiEvent.Message -> Toast.makeText(ctx, e.text, Toast.LENGTH_LONG).show()
                 UiEvent.GoDone -> nav.navigate("done") { popUpTo("groups") }
             }

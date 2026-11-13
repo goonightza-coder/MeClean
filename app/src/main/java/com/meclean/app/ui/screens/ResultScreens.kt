@@ -32,7 +32,6 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -122,7 +121,7 @@ fun GroupsScreen(
             }
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlineButton("เลือกอัตโนมัติ", onClick = vm::autoSelect, modifier = Modifier.weight(1f), enabled = all.isNotEmpty() && !busy)
+                OutlineButton("เลือกซ้ำเป๊ะ", onClick = vm::autoSelect, modifier = Modifier.weight(1f), enabled = all.isNotEmpty() && !busy)
                 PrimaryButton(
                     if (selected.isEmpty()) "ย้ายเข้าถังขยะ" else "ย้ายเข้าถังขยะ (${selected.size}) · ${formatBytes(selectedBytes)}",
                     onClick = { vm.moveSelectionToTrash() },
@@ -213,11 +212,6 @@ fun ReviewScreen(
     val index = groups.indexOfFirst { it.id == groupId }
     val group = groups.getOrNull(index)
 
-    LaunchedEffect(groupId) {
-        val g = vm.groupById(groupId)
-        if (g != null && g.items.none { it.image.id in vm.selected.value }) vm.autoSelectGroup(g)
-    }
-
     ScreenBackground(dark = true) {
         val p = LocalPalette.current
         Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 12.dp)) {
@@ -260,16 +254,29 @@ fun ReviewScreen(
                 GlassCard(Modifier.fillMaxWidth(), corner = 18.dp, padding = 12.dp) {
                     Text("แตะรูปเพื่อสลับระหว่าง \"เก็บ\" และ \"ลบ\"", color = p.muted, fontSize = 13.sp)
                     Spacer(Modifier.height(4.dp))
-                    Text(
-                        "เลือกลบ ${pickedInGroup.size} รูป · ประหยัด ${formatBytes(pickedInGroup.sumOf { it.image.sizeBytes })}",
-                        color = p.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "เลือกลบ ${pickedInGroup.size} รูป · ประหยัด ${formatBytes(pickedInGroup.sumOf { it.image.sizeBytes })}",
+                            color = p.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlineButton(
+                            "ตามคำแนะนำ",
+                            onClick = { vm.autoSelectGroup(group) },
+                            modifier = Modifier.heightIn(min = 44.dp),
+                        )
+                    }
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlineButton(
                         "ข้ามกลุ่มนี้",
                         onClick = {
+                            vm.clearGroupSelection(group)
                             val next = if (groups.size > 1) groups[(index + 1) % groups.size].id else null
                             onNext(next)
                         },
