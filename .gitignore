@@ -1,0 +1,11 @@
+.gradle/
+build/
+local.properties
+*.jks
+*.keystore
+.idea/
+*.iml
+app/src/main/assets/*.tflite
+captures/
+.externalNativeBuild/
+.cxx/

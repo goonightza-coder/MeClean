@@ -1,0 +1,304 @@
+package com.meclean.app.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.meclean.app.data.formatBytes
+import com.meclean.app.ui.Badge
+import com.meclean.app.ui.GlassCard
+import com.meclean.app.ui.MainViewModel
+import com.meclean.app.ui.OutlineButton
+import com.meclean.app.ui.PrimaryButton
+import com.meclean.app.ui.TabScaffold
+import com.meclean.app.ui.Thumb
+import com.meclean.app.ui.theme.LocalPalette
+import java.io.File
+import kotlin.math.roundToInt
+
+@Composable
+fun TrashScreen(vm: MainViewModel, onTab: (String) -> Unit) {
+    val items by vm.trashItems.collectAsStateWithLifecycle()
+    val sel by vm.trashSelected.collectAsStateWithLifecycle()
+    val busy by vm.busy.collectAsStateWithLifecycle()
+    var confirm by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) { vm.refreshTrash() }
+
+    TabScaffold(dark = false, currentRoute = "trash", onTab = onTab) {
+        val p = LocalPalette.current
+        val now = System.currentTimeMillis()
+        Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+            Spacer(Modifier.height(16.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column {
+                    Text("ถังขยะ", color = p.text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                    Text("${items.size} รูป · ${formatBytes(items.sumOf { it.sizeBytes })}", color = p.muted, fontSize = 13.sp)
+                }
+                OutlineButton(
+                    if (items.isNotEmpty() && sel.size == items.size) "ยกเลิกเลือก" else "เลือกทั้งหมด",
+                    onClick = { vm.selectAllTrash() },
+                    enabled = items.isNotEmpty(),
+                    modifier = Modifier.heightIn(min = 44.dp),
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            GlassCard(Modifier.fillMaxWidth(), corner = 18.dp, padding = 12.dp) {
+                Text(
+                    "รูปในถังขยะจะถูกลบถาวรอัตโนมัติเมื่อครบ 30 วัน พื้นที่เก็บข้อมูลจะว่างจริงหลังลบถาวร",
+                    color = p.muted, fontSize = 13.sp, lineHeight = 19.sp,
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            if (items.isEmpty()) {
+                Text("ถังขยะว่างเปล่า", color = p.muted, fontSize = 15.sp, modifier = Modifier.padding(vertical = 24.dp))
+                Spacer(Modifier.weight(1f))
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(items, key = { it.id }) { t ->
+                        val isSel = t.id in sel
+                        val shape = RoundedCornerShape(14.dp)
+                        Box(
+                            Modifier
+                                .aspectRatio(1f)
+                                .clip(shape)
+                                .border(BorderStroke(if (isSel) 3.dp else 1.dp, if (isSel) p.accent else p.cardBorder), shape)
+                                .clickable(role = Role.Checkbox) { vm.toggleTrashSelect(t.id) },
+                        ) {
+                            Thumb(File(t.filePath), Modifier.fillMaxSize(), sizePx = 300)
+                            Badge(
+                                "เหลือ ${t.daysLeft(now)} วัน",
+                                Color(0xEBFFFFFF), Color(0xFF3B2FA0),
+                                Modifier.align(Alignment.BottomStart).padding(6.dp),
+                            )
+                            if (isSel) {
+                                Badge("เลือก", p.accent, Color.White, Modifier.align(Alignment.TopEnd).padding(6.dp))
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlineButton("ลบถาวร (${sel.size})", onClick = { confirm = true }, modifier = Modifier.weight(1f), enabled = sel.isNotEmpty() && !busy, danger = true)
+                PrimaryButton("กู้คืน (${sel.size})", onClick = { vm.restoreSelectedTrash() }, modifier = Modifier.weight(1.3f), enabled = sel.isNotEmpty() && !busy)
+            }
+        }
+        if (confirm) {
+            AlertDialog(
+                onDismissRequest = { confirm = false },
+                title = { Text("ลบถาวร ${sel.size} รูป?") },
+                text = { Text("ลบแล้วกู้คืนไม่ได้อีก") },
+                confirmButton = {
+                    TextButton(onClick = { confirm = false; vm.deleteSelectedTrashForever() }) { Text("ลบถาวร") }
+                },
+                dismissButton = { TextButton(onClick = { confirm = false }) { Text("ยกเลิก") } },
+            )
+        }
+    }
+}
+
+private fun toggleRule(cur: List<String>, rule: String): List<String> {
+    val without = cur - rule
+    if (rule in cur) return if (without.isEmpty()) cur else without
+    val conflicting = when (rule) {
+        "NEWEST" -> "OLDEST"
+        "OLDEST" -> "NEWEST"
+        else -> null
+    }
+    return (if (conflicting != null) without - conflicting else without) + rule
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SettingsScreen(vm: MainViewModel, onTab: (String) -> Unit) {
+    val s by vm.settings.collectAsStateWithLifecycle()
+    val buckets by vm.buckets.collectAsStateWithLifecycle()
+    val aiAvailable by vm.aiAvailable.collectAsStateWithLifecycle()
+    var sim by remember(s.similarityPercent) { mutableFloatStateOf(s.similarityPercent.toFloat()) }
+
+    LaunchedEffect(Unit) { vm.refreshBuckets() }
+
+    TabScaffold(dark = false, currentRoute = "settings", onTab = onTab) {
+        val p = LocalPalette.current
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text("ตั้งค่า", color = p.text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+
+            GlassCard(Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
+                    Text("ความคล้ายขั้นต่ำ", color = p.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text("${sim.roundToInt()}%", color = p.accent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                }
+                Slider(
+                    value = sim,
+                    onValueChange = { sim = it },
+                    onValueChangeFinished = { vm.updateSettings { st -> st.copy(similarityPercent = sim.roundToInt()) } },
+                    valueRange = 70f..100f,
+                    steps = 29,
+                    colors = SliderDefaults.colors(
+                        thumbColor = p.accent,
+                        activeTrackColor = p.accent,
+                        inactiveTrackColor = p.track,
+                    ),
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("70% (เจอเยอะ)", color = p.muted, fontSize = 12.sp)
+                    Text("100% (เป๊ะ)", color = p.muted, fontSize = 12.sp)
+                }
+            }
+
+            GlassCard(Modifier.fillMaxWidth(), padding = 16.dp) {
+                Text("โฟลเดอร์ที่สแกน", color = p.muted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                if (buckets.isEmpty()) {
+                    Text(
+                        "ยังไม่พบโฟลเดอร์ (ต้องอนุญาตเข้าถึงรูปภาพก่อน)",
+                        color = p.muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 12.dp),
+                    )
+                }
+                for ((name, count) in buckets) {
+                    ToggleRow(
+                        label = name,
+                        sub = "$count รูป",
+                        checked = name !in s.excludedBuckets,
+                        onChange = { on ->
+                            vm.updateSettings { st ->
+                                st.copy(excludedBuckets = if (on) st.excludedBuckets - name else st.excludedBuckets + name)
+                            }
+                        },
+                    )
+                }
+            }
+
+            GlassCard(Modifier.fillMaxWidth()) {
+                Text("กฎเลือกรูปที่เก็บไว้อัตโนมัติ", color = p.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(10.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RuleChip("ความละเอียดสูงสุด", "RESOLUTION", s.keepRules) { r -> vm.updateSettings { st -> st.copy(keepRules = toggleRule(st.keepRules, r)) } }
+                    RuleChip("ไฟล์ใหม่สุด", "NEWEST", s.keepRules) { r -> vm.updateSettings { st -> st.copy(keepRules = toggleRule(st.keepRules, r)) } }
+                    RuleChip("ไฟล์เก่าสุด", "OLDEST", s.keepRules) { r -> vm.updateSettings { st -> st.copy(keepRules = toggleRule(st.keepRules, r)) } }
+                    RuleChip("ชัดที่สุด", "SHARPEST", s.keepRules) { r -> vm.updateSettings { st -> st.copy(keepRules = toggleRule(st.keepRules, r)) } }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text("ลำดับที่เลือกคือลำดับความสำคัญ", color = p.muted, fontSize = 12.sp)
+            }
+
+            GlassCard(Modifier.fillMaxWidth()) {
+                ToggleRow(
+                    label = "โหมดละเอียด (AI)",
+                    sub = if (aiAvailable) "จับภาพใส่ฟิลเตอร์/ครอป · สแกนช้าลง" else "ไม่พบโมเดลในแอปนี้ จึงใช้ไม่ได้",
+                    checked = s.aiEnabled && aiAvailable,
+                    enabled = aiAvailable,
+                    onChange = { on -> vm.updateSettings { st -> st.copy(aiEnabled = on) } },
+                )
+                ToggleRow(
+                    label = "แจ้งเตือนเมื่อสแกนเสร็จ",
+                    sub = "",
+                    checked = s.notifyWhenDone,
+                    onChange = { on -> vm.updateSettings { st -> st.copy(notifyWhenDone = on) } },
+                )
+            }
+            Text(
+                "MeClean 1.0 · ทำงานในเครื่อง ไม่อัปโหลดรูป",
+                color = p.muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ToggleRow(label: String, sub: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+    val p = LocalPalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(label, color = p.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            if (sub.isNotEmpty()) Text(sub, color = p.muted, fontSize = 12.sp)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            enabled = enabled,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = p.accent,
+                uncheckedThumbColor = Color.White,
+                uncheckedTrackColor = Color(0xFFB8B3DC),
+                uncheckedBorderColor = Color(0xFFB8B3DC),
+            ),
+        )
+    }
+}
+
+@Composable
+private fun RuleChip(label: String, rule: String, current: List<String>, onToggle: (String) -> Unit) {
+    val p = LocalPalette.current
+    val on = rule in current
+    val shape = RoundedCornerShape(16.dp)
+    val order = current.indexOf(rule) + 1
+    Text(
+        if (on && current.size > 1) "$order. $label" else label,
+        color = if (on) Color.White else p.accent,
+        fontSize = 13.sp,
+        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+        modifier = Modifier
+            .heightIn(min = 40.dp)
+            .clip(shape)
+            .background(if (on) p.accent else p.card)
+            .border(BorderStroke(1.dp, p.cardBorder), shape)
+            .clickable(role = Role.Button) { onToggle(rule) }
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+    )
+}

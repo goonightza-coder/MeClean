@@ -1,0 +1,129 @@
+package com.meclean.app.ui.nav
+
+import android.app.Activity
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.meclean.app.ui.MainViewModel
+import com.meclean.app.ui.Permissions
+import com.meclean.app.ui.UiEvent
+import com.meclean.app.ui.screens.DoneScreen
+import com.meclean.app.ui.screens.GroupsScreen
+import com.meclean.app.ui.screens.HomeScreen
+import com.meclean.app.ui.screens.PermissionScreen
+import com.meclean.app.ui.screens.ReviewScreen
+import com.meclean.app.ui.screens.ScanningScreen
+import com.meclean.app.ui.screens.SettingsScreen
+import com.meclean.app.ui.screens.TrashScreen
+
+@Composable
+fun AppNav() {
+    val vm: MainViewModel = viewModel()
+    val ctx = LocalContext.current
+    val nav = rememberNavController()
+    val start = remember { if (Permissions.mediaGranted(ctx)) "home" else "permission" }
+
+    val deleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
+        vm.onDeleteResult(res.resultCode == Activity.RESULT_OK)
+    }
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
+        if (Permissions.mediaGranted(ctx)) {
+            vm.refreshBuckets()
+            nav.navigate("home") { popUpTo("permission") { inclusive = true } }
+        } else {
+            Toast.makeText(ctx, "ยังไม่ได้รับอนุญาต เปิดสิทธิ์รูปภาพได้ที่ การตั้งค่าระบบ > แอป > MeClean", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        vm.events.collect { e ->
+            when (e) {
+                is UiEvent.LaunchDelete -> deleteLauncher.launch(IntentSenderRequest.Builder(e.sender).build())
+                is UiEvent.Message -> Toast.makeText(ctx, e.text, Toast.LENGTH_LONG).show()
+                UiEvent.GoDone -> nav.navigate("done") { popUpTo("groups") }
+            }
+        }
+    }
+
+    val onTab: (String) -> Unit = { route ->
+        nav.navigate(route) {
+            popUpTo("home") { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    NavHost(navController = nav, startDestination = start) {
+        composable("permission") {
+            PermissionScreen(
+                onAllow = { permLauncher.launch(Permissions.required()) },
+                onLater = { nav.navigate("home") { popUpTo("permission") { inclusive = true } } },
+            )
+        }
+        composable("home") {
+            HomeScreen(
+                vm = vm,
+                onTab = onTab,
+                onScan = {
+                    if (Permissions.mediaGranted(ctx)) {
+                        vm.startScan()
+                        nav.navigate("scanning")
+                    } else {
+                        nav.navigate("permission")
+                    }
+                },
+                onOpenScanning = { nav.navigate("scanning") },
+            )
+        }
+        composable("scanning") {
+            ScanningScreen(
+                vm = vm,
+                onBackHome = { nav.popBackStack("home", false) },
+                onFinished = {
+                    nav.navigate("groups") {
+                        popUpTo("home")
+                        launchSingleTop = true
+                    }
+                },
+            )
+        }
+        composable("groups") {
+            GroupsScreen(vm = vm, onTab = onTab, onReview = { id -> nav.navigate("review/$id") })
+        }
+        composable(
+            route = "review/{groupId}",
+            arguments = listOf(navArgument("groupId") { type = NavType.LongType }),
+        ) { entry ->
+            val id = entry.arguments?.getLong("groupId") ?: 0L
+            ReviewScreen(
+                vm = vm,
+                groupId = id,
+                onBack = { nav.popBackStack() },
+                onNext = { next ->
+                    if (next == null) nav.popBackStack()
+                    else nav.navigate("review/$next") { popUpTo("groups") }
+                },
+            )
+        }
+        composable("trash") { TrashScreen(vm = vm, onTab = onTab) }
+        composable("settings") { SettingsScreen(vm = vm, onTab = onTab) }
+        composable("done") {
+            DoneScreen(
+                vm = vm,
+                onHome = { nav.popBackStack("home", false) },
+                onTrash = { onTab("trash") },
+            )
+        }
+    }
+}
