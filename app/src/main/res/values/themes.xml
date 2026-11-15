@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="window_bg">#FF070418</color>
-    <color name="ic_launcher_bg">#FF2A1065</color>
+    <color name="ic_launcher_bg">#FF000000</color>
+    <color name="window_bg_light">#FFEEF0FF</color>
 
-    <style name="Theme.MeClean" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@color/window_bg</item>
+    <style name="Theme.MeClean" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/window_bg_light</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>

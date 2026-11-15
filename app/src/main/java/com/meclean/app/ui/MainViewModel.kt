@@ -169,15 +169,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun clearSelection() { _selected.value = emptySet() }
 
     /**
-     * One-tap auto select covers ONLY byte-identical (EXACT) groups. Similar / AI groups can hold
-     * different photos that merely look alike, so they must be reviewed group by group.
-     * Existing manual picks in other groups are kept.
+     * One-tap auto select: in every duplicate group (exact, similar and AI) pick every image except
+     * the one the engine recommends keeping. Lone blurry/dark images are never auto-picked, and
+     * picks the user made on them are kept. Each group always keeps one image when moved.
      */
     fun autoSelect() {
         val r = result.value ?: return
         val ids = _selected.value.toHashSet()
         for (g in r.groups) {
-            if (g.kind != MatchKind.EXACT) continue
+            if (g.kind == MatchKind.BLURRY) continue
             for (it in g.items) {
                 if (it.recommendedKeep) ids.remove(it.image.id) else ids.add(it.image.id)
             }

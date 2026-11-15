@@ -67,7 +67,7 @@ fun TrashScreen(vm: MainViewModel, onTab: (String) -> Unit) {
 
     LaunchedEffect(Unit) { vm.refreshTrash() }
 
-    TabScaffold(dark = false, currentRoute = "trash", onTab = onTab) {
+    TabScaffold(currentRoute = "trash", onTab = onTab) {
         val p = LocalPalette.current
         val now = System.currentTimeMillis()
         Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
@@ -170,7 +170,7 @@ fun SettingsScreen(vm: MainViewModel, onTab: (String) -> Unit) {
 
     LaunchedEffect(Unit) { vm.refreshBuckets() }
 
-    TabScaffold(dark = false, currentRoute = "settings", onTab = onTab) {
+    TabScaffold(currentRoute = "settings", onTab = onTab) {
         val p = LocalPalette.current
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
@@ -252,7 +252,7 @@ fun SettingsScreen(vm: MainViewModel, onTab: (String) -> Unit) {
                 )
             }
             Text(
-                "MeClean 1.1 · ทำงานในเครื่อง ไม่อัปโหลดรูป",
+                "MeClean 1.2 · ทำงานในเครื่อง ไม่อัปโหลดรูป",
                 color = p.muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 4.dp),
             )
         }

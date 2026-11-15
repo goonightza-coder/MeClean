@@ -3,6 +3,8 @@ package com.meclean.app.ui.screens
 import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -37,6 +39,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -57,7 +60,7 @@ import java.util.Locale
 
 @Composable
 fun PermissionScreen(onAllow: () -> Unit, onLater: () -> Unit) {
-    ScreenBackground(dark = true) {
+    ScreenBackground {
         val p = LocalPalette.current
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
@@ -121,62 +124,79 @@ fun HomeScreen(
     val running = progress.phase != ScanPhase.IDLE && progress.phase != ScanPhase.DONE &&
         progress.phase != ScanPhase.CANCELLED && progress.phase != ScanPhase.ERROR
 
-    TabScaffold(dark = true, currentRoute = "home", onTab = onTab) {
+    TabScaffold(currentRoute = "home", onTab = onTab) {
         val p = LocalPalette.current
         val groups = result?.groups.orEmpty()
         val savable = groups.sumOf { it.savableBytes }
         val totalBytes = result?.totalBytes ?: 0L
         val frac = if (totalBytes > 0) (savable.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
 
-        Column(
-            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
-        ) {
-            Column {
-                Text("สวัสดี", color = p.muted, fontSize = 13.sp)
-                Text("MeClean", color = p.text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-            }
-            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Box(Modifier.size(210.dp), contentAlignment = Alignment.Center) {
-                    val track = p.track
-                    val arc = p.accent
-                    Canvas(Modifier.fillMaxSize()) {
-                        val stroke = 16.dp.toPx()
-                        val inset = Offset(stroke / 2, stroke / 2)
-                        val sz = Size(size.width - stroke, size.height - stroke)
-                        drawArc(track, -90f, 360f, false, inset, sz, style = Stroke(stroke))
-                        if (frac > 0f) drawArc(arc, -90f, 360f * frac, false, inset, sz, style = Stroke(stroke, cap = StrokeCap.Round))
+        // Sized from the real space left above the tab bar, so it fits without scrolling.
+        // Scrolling stays as a fallback for very short screens or large system font sizes.
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val h = maxHeight
+            val ring = (h * 0.34f).coerceIn(140.dp, 210.dp)
+            val small = h < 640.dp
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .heightIn(min = h)
+                    .padding(horizontal = 22.dp, vertical = if (small) 8.dp else 14.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column {
+                    Text("สวัสดี", color = p.muted, fontSize = 13.sp)
+                    Text("MeClean", color = p.text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                }
+                Column(
+                    Modifier.fillMaxWidth().padding(vertical = if (small) 6.dp else 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(if (small) 8.dp else 12.dp),
+                ) {
+                    Box(Modifier.size(ring), contentAlignment = Alignment.Center) {
+                        val track = p.track
+                        val arc = p.accent
+                        Canvas(Modifier.fillMaxSize()) {
+                            val stroke = 14.dp.toPx()
+                            val inset = Offset(stroke / 2, stroke / 2)
+                            val sz = Size(size.width - stroke, size.height - stroke)
+                            drawArc(track, -90f, 360f, false, inset, sz, style = Stroke(stroke))
+                            if (frac > 0f) drawArc(arc, -90f, 360f * frac, false, inset, sz, style = Stroke(stroke, cap = StrokeCap.Round))
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(if (result == null) "ยังไม่ได้สแกน" else "ล้างได้ประมาณ", color = p.muted, fontSize = 13.sp)
+                            Text(
+                                if (result == null) "—" else formatBytes(savable),
+                                color = p.text, fontSize = if (ring < 180.dp) 28.sp else 36.sp, fontWeight = FontWeight.Bold,
+                            )
+                            if (result != null) Text("จาก ${formatBytes(totalBytes)} ที่สแกน", color = p.muted, fontSize = 12.sp)
+                        }
                     }
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(if (result == null) "ยังไม่ได้สแกน" else "ล้างได้ประมาณ", color = p.muted, fontSize = 13.sp)
-                        Text(
-                            if (result == null) "—" else formatBytes(savable),
-                            color = p.text, fontSize = 38.sp, fontWeight = FontWeight.Bold,
-                        )
-                        if (result != null) Text("จาก ${formatBytes(totalBytes)} ที่สแกน", color = p.muted, fontSize = 13.sp)
+                    if (running) {
+                        PrimaryButton("ดูความคืบหน้าการสแกน", onClick = onOpenScanning, modifier = Modifier.fillMaxWidth().height(54.dp))
+                    } else {
+                        PrimaryButton("สแกนรูปซ้ำ", onClick = onScan, modifier = Modifier.fillMaxWidth().height(54.dp))
+                    }
+                    val last = vm.lastScanMs()
+                    Text(
+                        if (last > 0) "สแกนล่าสุด ${formatDate(last)} · ${vm.lastScanImages()} รูป" else "ยังไม่เคยสแกน",
+                        color = p.muted, fontSize = 12.sp,
+                    )
+                }
+                val exact = groups.filter { it.kind == MatchKind.EXACT }
+                val similar = groups.filter { it.kind == MatchKind.SIMILAR || it.kind == MatchKind.AI_SIMILAR }
+                val blurry = groups.filter { it.kind == MatchKind.BLURRY }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        StatCard("ซ้ำตรงกัน", exact.size.toString(), formatBytes(exact.sumOf { it.savableBytes }), Modifier.weight(1f))
+                        StatCard("คล้ายกัน", similar.size.toString(), formatBytes(similar.sumOf { it.savableBytes }), Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        StatCard("ภาพเบลอ/มืด", blurry.size.toString(), formatBytes(blurry.sumOf { it.savableBytes }), Modifier.weight(1f))
+                        StatCard("ถังขยะ", trashItems.size.toString(), formatBytes(trashItems.sumOf { it.sizeBytes }), Modifier.weight(1f))
                     }
                 }
-                if (running) {
-                    PrimaryButton("ดูความคืบหน้าการสแกน", onClick = onOpenScanning, modifier = Modifier.fillMaxWidth().height(56.dp))
-                } else {
-                    PrimaryButton("สแกนรูปซ้ำ", onClick = onScan, modifier = Modifier.fillMaxWidth().height(56.dp))
-                }
-                val last = vm.lastScanMs()
-                Text(
-                    if (last > 0) "สแกนล่าสุด ${formatDate(last)} · ${vm.lastScanImages()} รูป" else "ยังไม่เคยสแกน",
-                    color = p.muted, fontSize = 12.sp,
-                )
-            }
-            val exact = groups.filter { it.kind == MatchKind.EXACT }
-            val similar = groups.filter { it.kind == MatchKind.SIMILAR || it.kind == MatchKind.AI_SIMILAR }
-            val blurry = groups.filter { it.kind == MatchKind.BLURRY }
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                StatCard("ซ้ำตรงกัน", exact.size.toString(), formatBytes(exact.sumOf { it.savableBytes }), Modifier.weight(1f))
-                StatCard("คล้ายกัน", similar.size.toString(), formatBytes(similar.sumOf { it.savableBytes }), Modifier.weight(1f))
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                StatCard("ภาพเบลอ/มืด", blurry.size.toString(), formatBytes(blurry.sumOf { it.savableBytes }), Modifier.weight(1f))
-                StatCard("ถังขยะ", trashItems.size.toString(), formatBytes(trashItems.sumOf { it.sizeBytes }), Modifier.weight(1f))
             }
         }
     }
@@ -185,12 +205,16 @@ fun HomeScreen(
 @Composable
 private fun StatCard(label: String, value: String, sub: String, modifier: Modifier) {
     val p = LocalPalette.current
-    GlassCard(modifier = modifier, corner = 20.dp, padding = 16.dp) {
-        Text(label, color = p.muted, fontSize = 13.sp)
-        Spacer(Modifier.height(6.dp))
-        Text(value, color = p.text, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(4.dp))
-        Text(sub, color = p.accent, fontSize = 12.sp)
+    GlassCard(modifier = modifier, corner = 18.dp, padding = 12.dp) {
+        Text(label, color = p.muted, fontSize = 12.sp, maxLines = 1)
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            Text(value, color = p.text, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            Text(sub, color = p.accent, fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(start = 6.dp, bottom = 3.dp))
+        }
     }
 }
 
@@ -229,7 +253,7 @@ fun ScanningScreen(vm: MainViewModel, onBackHome: () -> Unit, onFinished: () -> 
     val phaseFrac = if (progress.total > 0) (progress.done.toFloat() / progress.total).coerceIn(0f, 1f) else 0f
     val overall = if (idx < 0) 0f else ((idx + phaseFrac) / steps.size).coerceIn(0f, 1f)
 
-    ScreenBackground(dark = true) {
+    ScreenBackground {
         val p = LocalPalette.current
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 24.dp),

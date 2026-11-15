@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -80,7 +81,8 @@ object Permissions {
 
 /** Full-screen background picture from the sketches + system-bar padding. */
 @Composable
-fun ScreenBackground(dark: Boolean, content: @Composable BoxScope.() -> Unit) {
+fun ScreenBackground(content: @Composable BoxScope.() -> Unit) {
+    val dark = isSystemInDarkTheme()
     MeCleanTheme(dark = dark) {
         Box(Modifier.fillMaxSize()) {
             Image(
@@ -198,12 +200,11 @@ val Tabs = listOf(
 /** Screen with the bottom tab bar (home / groups / trash / settings). */
 @Composable
 fun TabScaffold(
-    dark: Boolean,
     currentRoute: String,
     onTab: (String) -> Unit,
     content: @Composable () -> Unit,
 ) {
-    ScreenBackground(dark = dark) {
+    ScreenBackground {
         val p = LocalPalette.current
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f).fillMaxWidth()) { content() }

@@ -26,6 +26,7 @@ import com.meclean.app.ui.screens.ReviewScreen
 import com.meclean.app.ui.screens.ScanningScreen
 import com.meclean.app.ui.screens.SettingsScreen
 import com.meclean.app.ui.screens.TrashScreen
+import com.meclean.app.ui.screens.ViewerScreen
 
 @Composable
 fun AppNav() {
@@ -61,10 +62,18 @@ fun AppNav() {
     }
 
     val onTab: (String) -> Unit = { route ->
-        nav.navigate(route) {
-            popUpTo("home") { saveState = true }
-            launchSingleTop = true
-            restoreState = true
+        if (route == "home") {
+            // Going "home" must pop back to it. Navigating with restoreState would bring back the
+            // stack saved for home (e.g. the results screen) instead, so the tab looked dead.
+            if (!nav.popBackStack("home", false)) {
+                nav.navigate("home") { launchSingleTop = true }
+            }
+        } else {
+            nav.navigate(route) {
+                popUpTo("home") { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
         }
     }
 
@@ -113,11 +122,26 @@ fun AppNav() {
             ReviewScreen(
                 vm = vm,
                 groupId = id,
+                onOpenViewer = { index -> nav.navigate("viewer/$id/$index") },
                 onBack = { nav.popBackStack() },
                 onNext = { next ->
                     if (next == null) nav.popBackStack()
                     else nav.navigate("review/$next") { popUpTo("groups") }
                 },
+            )
+        }
+        composable(
+            route = "viewer/{groupId}/{index}",
+            arguments = listOf(
+                navArgument("groupId") { type = NavType.LongType },
+                navArgument("index") { type = NavType.IntType },
+            ),
+        ) { entry ->
+            ViewerScreen(
+                vm = vm,
+                groupId = entry.arguments?.getLong("groupId") ?: 0L,
+                startIndex = entry.arguments?.getInt("index") ?: 0,
+                onBack = { nav.popBackStack() },
             )
         }
         composable("trash") { TrashScreen(vm = vm, onTab = onTab) }

@@ -85,7 +85,7 @@ fun GroupsScreen(
     val selectedBytes by vm.selectedBytes.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
 
-    TabScaffold(dark = false, currentRoute = "groups", onTab = onTab) {
+    TabScaffold(currentRoute = "groups", onTab = onTab) {
         val p = LocalPalette.current
         val all = result?.groups.orEmpty()
         val shown = all.filter { kindMatches(filter, it.kind) }
@@ -121,7 +121,7 @@ fun GroupsScreen(
             }
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlineButton("เลือกซ้ำเป๊ะ", onClick = vm::autoSelect, modifier = Modifier.weight(1f), enabled = all.isNotEmpty() && !busy)
+                OutlineButton("เลือกอัตโนมัติ", onClick = vm::autoSelect, modifier = Modifier.weight(1f), enabled = all.isNotEmpty() && !busy)
                 PrimaryButton(
                     if (selected.isEmpty()) "ย้ายเข้าถังขยะ" else "ย้ายเข้าถังขยะ (${selected.size}) · ${formatBytes(selectedBytes)}",
                     onClick = { vm.moveSelectionToTrash() },
@@ -201,6 +201,7 @@ private fun GroupCard(
 fun ReviewScreen(
     vm: MainViewModel,
     groupId: Long,
+    onOpenViewer: (Int) -> Unit,
     onBack: () -> Unit,
     onNext: (Long?) -> Unit,
 ) {
@@ -212,7 +213,7 @@ fun ReviewScreen(
     val index = groups.indexOfFirst { it.id == groupId }
     val group = groups.getOrNull(index)
 
-    ScreenBackground(dark = true) {
+    ScreenBackground {
         val p = LocalPalette.current
         Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -247,12 +248,17 @@ fun ReviewScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     items(group.items, key = { it.image.id }) { item ->
-                        ReviewTile(item, item.image.id in selected) { vm.toggleSelect(item.image.id) }
+                        ReviewTile(
+                            item = item,
+                            willDelete = item.image.id in selected,
+                            onOpen = { onOpenViewer(group.items.indexOf(item).coerceAtLeast(0)) },
+                            onToggle = { vm.toggleSelect(item.image.id) },
+                        )
                     }
                 }
                 Spacer(Modifier.height(10.dp))
                 GlassCard(Modifier.fillMaxWidth(), corner = 18.dp, padding = 12.dp) {
-                    Text("แตะรูปเพื่อสลับระหว่าง \"เก็บ\" และ \"ลบ\"", color = p.muted, fontSize = 13.sp)
+                    Text("แตะรูปเพื่อดูเต็มจอ · ปุ่มใต้รูปสลับ \"เก็บ\" / \"ลบ\"", color = p.muted, fontSize = 13.sp)
                     Spacer(Modifier.height(4.dp))
                     Row(
                         Modifier.fillMaxWidth(),
@@ -295,7 +301,7 @@ fun ReviewScreen(
 }
 
 @Composable
-private fun ReviewTile(item: GroupItem, willDelete: Boolean, onToggle: () -> Unit) {
+private fun ReviewTile(item: GroupItem, willDelete: Boolean, onOpen: () -> Unit, onToggle: () -> Unit) {
     val p = LocalPalette.current
     val shape = RoundedCornerShape(20.dp)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -305,7 +311,7 @@ private fun ReviewTile(item: GroupItem, willDelete: Boolean, onToggle: () -> Uni
                 .aspectRatio(0.75f)
                 .clip(shape)
                 .border(BorderStroke(if (willDelete) 1.dp else 2.dp, if (willDelete) p.cardBorder else p.accent), shape)
-                .clickable(role = Role.Checkbox, onClick = onToggle),
+                .clickable(role = Role.Image, onClick = onOpen),
         ) {
             Thumb(item.image.uri, Modifier.fillMaxSize(), sizePx = 720)
             if (willDelete) {
@@ -316,6 +322,11 @@ private fun ReviewTile(item: GroupItem, willDelete: Boolean, onToggle: () -> Uni
                     Color(0xFF7C3AED), Color.White, Modifier.align(Alignment.TopStart).padding(10.dp),
                 )
             }
+        }
+        if (willDelete) {
+            OutlineButton("เปลี่ยนเป็นเก็บ", onClick = onToggle, modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp))
+        } else {
+            OutlineButton("เปลี่ยนเป็นลบ", onClick = onToggle, modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp), danger = true)
         }
         Text(item.image.displayName, color = p.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
         val date = if (item.image.dateTakenMs > 0) SimpleDateFormat("d MMM yy HH:mm", Locale("th", "TH")).format(Date(item.image.dateTakenMs)) else ""
@@ -331,7 +342,7 @@ fun DoneScreen(vm: MainViewModel, onHome: () -> Unit, onTrash: () -> Unit) {
     val last by vm.lastBatch.collectAsStateWithLifecycle()
     val result by vm.result.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
-    ScreenBackground(dark = true) {
+    ScreenBackground {
         val p = LocalPalette.current
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 24.dp),
