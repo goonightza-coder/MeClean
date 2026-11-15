@@ -61,9 +61,13 @@ fun syntheticId(path: String): Long {
  */
 enum class MatchKind { EXACT, SIMILAR, AI_SIMILAR, BLURRY, CONTENT, NEAR, EMPTY, HIDDEN_ONLY }
 
-/** Kinds the "auto select" button must never touch. */
+/**
+ * Kinds the "auto select" button may pick. CONTENT is excluded: only the text is compared, so two
+ * documents with the same words but different pictures or signatures would look identical.
+ */
 val MatchKind.autoSelectable: Boolean
-    get() = this != MatchKind.BLURRY && this != MatchKind.NEAR && this != MatchKind.HIDDEN_ONLY
+    get() = this != MatchKind.BLURRY && this != MatchKind.NEAR && this != MatchKind.HIDDEN_ONLY &&
+        this != MatchKind.CONTENT
 
 /** Kinds where every item may be removed (no "keep one" rule): lone blurry images and folders. */
 val MatchKind.singleItems: Boolean

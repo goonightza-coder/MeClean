@@ -57,7 +57,7 @@ internal object DocText {
 
     // ------------------------------------------------------------------ normalisation
 
-    /** Lower-case, zero-width chars removed, every whitespace run collapsed to one space, trimmed. */
+    /** Zero-width chars removed, every whitespace run collapsed to one space, trimmed. Case is kept. */
     fun normalise(raw: CharSequence): String {
         val sb = StringBuilder(minOf(raw.length, MAX_TEXT_CHARS))
         var pendingSpace = false
@@ -72,7 +72,7 @@ internal object DocText {
                 sb.append(' ')
                 pendingSpace = false
             }
-            sb.append(Character.toLowerCase(c))
+            sb.append(c)
         }
         return sb.toString()
     }

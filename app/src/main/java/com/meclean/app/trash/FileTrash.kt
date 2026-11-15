@@ -100,6 +100,7 @@ class FileTrash(context: Context) {
     suspend fun purgeExpired(keepDays: Int = 30): Int = withContext(Dispatchers.IO) {
         mutex.withLock {
             try {
+                if (!storageVisible()) return@withLock 0
                 val cutoff = System.currentTimeMillis() - keepDays.coerceAtLeast(0).toLong() * DAY_MS
                 val dir = trashDir()
                 val all = db.allItems()
@@ -138,6 +139,23 @@ class FileTrash(context: Context) {
         val out = ArrayList<Long>(ids.size)
         for (id in ids) if (owns(id)) out.add(-id - FILE_TRASH_ID_BASE)
         return out
+    }
+
+    /**
+     * True only when the app can really see shared storage right now. If "All files access" was
+     * switched off, every trashed file looks missing; the index must then be left alone, or the
+     * files in .MeCleanTrash could never be restored again.
+     */
+    private fun storageVisible(): Boolean {
+        val granted = if (android.os.Build.VERSION.SDK_INT >= 30) {
+            android.os.Environment.isExternalStorageManager()
+        } else {
+            appContext.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        }
+        if (!granted) return false
+        val dir = trashDir() ?: return false
+        return !dir.exists() || dir.listFiles() != null
     }
 
     private fun trashDir(): File? {
@@ -215,6 +233,10 @@ class FileTrash(context: Context) {
         val dirCanon = StorageWalker.canonical(dir) ?: return false
         if (srcCanon.startsWith("$dirCanon/")) return false // already in the trash
         val size = src.length()
+        // The scan may be days old (results are kept on disk): if the file was edited since,
+        // it is not the file the user saw in the group, so leave it alone.
+        if (item.sizeBytes > 0L && size != item.sizeBytes) return false
+        if (item.dateModifiedSec > 0L && kotlin.math.abs(src.lastModified() / 1000L - item.dateModifiedSec) > 2L) return false
         val trashedName = uniqueTrashName(dir, batchId, idx, src.name)
         val display = item.displayName.ifEmpty { src.name }
         val mime = item.mime.ifEmpty { StorageWalker.mimeFor(StorageWalker.extensionOf(src.name)) }
@@ -316,6 +338,7 @@ class FileTrash(context: Context) {
 
     private fun deleteRows(rows: List<Row>): Int {
         val dir = trashDir() ?: return 0
+        if (!storageVisible()) return 0
         var n = 0
         for (r in rows) {
             try {

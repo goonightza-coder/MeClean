@@ -16,7 +16,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.math.max
 
 enum class CatState { WAITING, RUNNING, DONE, FAILED }
@@ -62,15 +65,18 @@ class ScanRepository(private val app: MeCleanApp) {
 
     val isRunning: Boolean get() = job?.isActive == true
 
+    /** Items deleted while a scan runs: the scan read them before, so they are pruned from its result. */
+    private val removedDuringScan = java.util.Collections.synchronizedSet(HashSet<Long>())
+    private val saveLock = Mutex()
+
     init {
         // Bring back the last result saved on disk, then drop items deleted elsewhere since.
         scope.launch(Dispatchers.IO) {
             val saved = store.load() ?: return@launch
             if (_result.value == null && !isRunning) _result.value = saved
             val checked = store.dropMissing(saved)
-            if (checked !== saved && !isRunning && _result.value === saved) {
-                _result.value = checked
-                store.save(checked)
+            if (checked !== saved && !isRunning && _result.compareAndSet(saved, checked)) {
+                saveLock.withLock { store.save(_result.value) }
             }
         }
     }
@@ -95,6 +101,7 @@ class ScanRepository(private val app: MeCleanApp) {
         val order = ORDER.filter { it in settings.categories }
         if (order.isEmpty()) return
         ScanPause.set(false)
+        removedDuringScan.clear()
         startedAtMs = System.currentTimeMillis()
         _progress.value = ScanProgress(phase = ScanPhase.READING_METADATA)
         _categories.value = order.associateWith { CategoryProgress() }
@@ -134,7 +141,9 @@ class ScanRepository(private val app: MeCleanApp) {
                 }
                 val prev = _result.value
                 val kept = prev?.groups?.filter { it.category !in scanned } ?: emptyList()
-                val merged = ignore.filter(kept + newGroups)
+                val removed = synchronized(removedDuringScan) { HashSet(removedDuringScan) }
+                val fresh = if (removed.isEmpty()) newGroups else ResultStore.pruneGroups(newGroups, removed)
+                val merged = ignore.filter(kept + fresh)
                 val r = ScanResult(
                     groups = merged,
                     totalImages = if (images >= 0) images else prev?.totalImages ?: 0,
@@ -143,7 +152,7 @@ class ScanRepository(private val app: MeCleanApp) {
                     categories = (prev?.categories ?: emptySet()) + scanned,
                 )
                 _result.value = r
-                store.save(r)
+                saveLock.withLock { store.save(_result.value) }
                 app.settings.lastScanMs = r.finishedAtMs
                 if (images >= 0) app.settings.lastScanImages = images
                 _progress.value = ScanProgress(
@@ -180,7 +189,14 @@ class ScanRepository(private val app: MeCleanApp) {
         _progress.value = p.copy(
             groupsFound = soFar.size + p.groupsFound,
             savableBytes = soFar.sumOf { it.savableBytes } + p.savableBytes,
-        ).let { if (it.phase == ScanPhase.DONE || it.phase == ScanPhase.IDLE) it.copy(phase = ScanPhase.GROUPING) else it }
+        ).let {
+            // Only this repository publishes final phases: a scanner's own DONE / ERROR / CANCELLED
+            // would stop ScanService and leave the screen while other categories still run.
+            when (it.phase) {
+                ScanPhase.DONE, ScanPhase.IDLE, ScanPhase.ERROR, ScanPhase.CANCELLED -> it.copy(phase = ScanPhase.GROUPING, message = null)
+                else -> it
+            }
+        }
     }
 
     private fun updateCat(c: Category, f: (CategoryProgress) -> CategoryProgress) {
@@ -194,22 +210,23 @@ class ScanRepository(private val app: MeCleanApp) {
         ScanPause.set(false)
     }
 
-    private fun publish(r: ScanResult?) {
-        _result.value = r
-        scope.launch(Dispatchers.IO) { store.save(r) }
+    /** Saves the latest result (not a snapshot), so out-of-order saves can never win. */
+    private fun persist() {
+        scope.launch(Dispatchers.IO) { saveLock.withLock { store.save(_result.value) } }
     }
 
     /** Remove items that were deleted from the result and tidy the groups. */
     fun removeImages(ids: Set<Long>) {
-        val current = _result.value ?: return
-        publish(current.copy(groups = ResultStore.pruneGroups(current.groups, ids)))
+        if (isRunning) removedDuringScan.addAll(ids)
+        _result.update { cur -> cur?.copy(groups = ResultStore.pruneGroups(cur.groups, ids)) }
+        persist()
     }
 
     /** "Not a duplicate": remember the group and hide it. */
     fun markNotDuplicate(group: DuplicateGroup) {
         scope.launch(Dispatchers.IO) { ignore.add(group) }
-        val current = _result.value ?: return
-        publish(current.copy(groups = current.groups.filter { it.id != group.id }))
+        _result.update { cur -> cur?.copy(groups = cur.groups.filter { it.id != group.id }) }
+        persist()
     }
 
     fun ignoredCount(): Int = ignore.count()
@@ -220,7 +237,8 @@ class ScanRepository(private val app: MeCleanApp) {
 
     fun clearSaved() {
         if (isRunning) return
-        publish(null)
+        _result.value = null
+        persist()
     }
 
     companion object {

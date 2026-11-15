@@ -427,6 +427,10 @@ private fun FileGroupCard(g: DuplicateGroup, selected: Set<Long>, onToggle: (Lon
             Spacer(Modifier.height(6.dp))
             NoteBox("แก้ไขต่างกันเล็กน้อย · ไม่เลือกอัตโนมัติ ต้องเลือกเอง", Modifier.fillMaxWidth())
         }
+        if (g.kind == MatchKind.CONTENT) {
+            Spacer(Modifier.height(6.dp))
+            NoteBox("เทียบเฉพาะข้อความ รูปในไฟล์อาจต่างกัน · ไม่เลือกอัตโนมัติ ต้องเลือกเอง", Modifier.fillMaxWidth())
+        }
         val rows = if (expanded) g.items else g.items.take(3)
         for (item in rows) {
             val img = item.image

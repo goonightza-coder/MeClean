@@ -62,7 +62,12 @@ object FolderCleaner {
         val canon = StorageWalker.canonical(dir) ?: return false
         if (canon != StorageWalker.joinPath(rootCanon, rel)) return false // symlink somewhere on the way
 
-        // ---- walk and re-check (no visible files), collecting what to delete
+        // ---- walk and re-check, collecting what to delete. The folder must still look exactly like
+        // the scan saw it: a "really empty" folder must hold nothing but empty visible sub-folders;
+        // a "hidden files only" folder may hold hidden files (not inside hidden folders) whose total
+        // size has not grown since the scan. Anything else (new data) keeps the folder.
+        val reallyEmpty = folder.hiddenFiles.isEmpty()
+        var hiddenBytes = 0L
         val files = ArrayList<File>()
         val dirs = ArrayList<File>() // pre-order: parents before children
         val stack = ArrayList<Entry>()
@@ -70,27 +75,33 @@ object FolderCleaner {
         while (stack.isNotEmpty()) {
             val e = stack.removeAt(stack.size - 1)
             val kids = StorageWalker.listChildren(e.file) ?: return false
+            // the scan never looked inside hidden folders: only an empty one may go
+            if (e.hidden && kids.isNotEmpty()) return false
             for (child in kids) {
                 if (files.size + dirs.size > MAX_ENTRIES) return false
                 val name = child.name
                 val hidden = e.hidden || StorageWalker.isHiddenName(name)
                 if (StorageWalker.isSymlink(child)) {
-                    if (!hidden) return false
+                    if (!hidden || reallyEmpty) return false
                     files.add(child) // deleting a link never touches its target
                     continue
                 }
                 if (child.isDirectory) {
                     val depth = e.depth + 1
                     if (depth > StorageWalker.MAX_DEPTH) return false
+                    if (hidden && reallyEmpty) return false
                     val cc = StorageWalker.realChildDirCanonical(child, e.canonical) ?: return false
                     dirs.add(child)
                     stack.add(Entry(child, cc, depth, hidden))
                 } else {
-                    if (!hidden) return false // a visible file appeared: keep the folder
+                    if (!hidden || reallyEmpty) return false // a file appeared: keep the folder
+                    hiddenBytes += try { child.length() } catch (ex: Exception) { return false }
                     files.add(child)
                 }
             }
         }
+
+        if (hiddenBytes > folder.sizeBytes + 4096L) return false // hidden data grew since the scan
 
         // ---- delete: hidden files, then sub-folders deepest first, then the folder
         for (f in files) {

@@ -184,7 +184,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Selected item count in the current tab (the number on the delete button). */
     val selectedInTab: StateFlow<Int> = combine(result, _selected, _tab) { r, sel, t ->
-        r?.groups?.filter { it.category == t }?.sumOf { g -> g.items.count { it.image.id in sel } } ?: 0
+        r?.groups?.filter { it.category == t }?.sumOf { g ->
+            val n = g.items.count { it.image.id in sel }
+            // one item of a duplicate group is always kept, even if every item is ticked
+            if (!g.kind.singleItems && n == g.items.size && n > 0) n - 1 else n
+        } ?: 0
     }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
     // state of the system dialog / app-trash batch currently in flight (guarded by _busy)
@@ -394,46 +398,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun moveSelectionToTrash(onlyGroupId: Long? = null) {
         if (_busy.value) return
         val picked = pickedItems(onlyGroupId)
-        val files = picked.filter { it.category == Category.FILE }
-        val media = picked.filter { it.category == Category.IMAGE || it.category == Category.VIDEO }
-        if (files.isEmpty() && media.isEmpty()) return
+        if (picked.none { it.category == Category.FILE || it.category == Category.IMAGE || it.category == Category.VIDEO }) return
         _busy.value = true
-        pendingSpaceBefore = StorageInfo.read(app)
-
-        if (files.isNotEmpty()) {
-            moveFiles(files)
-            return
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            // Android 11+: system trash, no copy and no extra free space needed
-            try {
-                val sender = SystemTrash.trashRequest(app, media.map { Uri.parse(it.uri) })
-                pendingAction = PendingAction.TRASH_SYSTEM
-                pendingImages = media
-                send(UiEvent.LaunchSystem(sender))
-            } catch (e: Exception) {
-                clearPending()
-                message("ระบบไม่อนุญาตให้ย้ายเข้าถังขยะ: ${e.message}")
-            }
-            return
-        }
-
-        // Android 8-10: copy into the app trash, then delete the originals
+        val groups = result.value?.groups ?: emptyList()
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val st = trash.stage(media)
-                if (st.staged.isEmpty()) {
-                    message("ย้ายเข้าถังขยะไม่สำเร็จ (พื้นที่เก็บข้อมูลไม่พอหรืออ่านไฟล์ไม่ได้)")
-                    clearPending()
-                    return@launch
+                pendingSpaceBefore = StorageInfo.read(app)
+                val safe = dropWhereKeptCopyIsGone(picked, groups)
+                if (safe.size < picked.size) {
+                    message("ข้าม ${picked.size - safe.size} รายการ เพราะไฟล์ที่จะเก็บไว้ถูกลบหรือย้ายไปแล้ว สแกนใหม่เพื่ออัปเดต")
                 }
-                if (st.failed.isNotEmpty()) message("ข้าม ${st.failed.size} รายการที่คัดลอกไม่สำเร็จ (ไม่ถูกลบ)")
-                pendingBatchId = st.batchId
-                pendingImages = st.staged
-                pendingAction = PendingAction.DELETE_ORIGINALS
-                val ok = trash.deleteOriginalsDirect(st.batchId)
-                finishAppTrashBatch(allDeleted = ok)
+                val files = safe.filter { it.category == Category.FILE }
+                val media = safe.filter { it.category == Category.IMAGE || it.category == Category.VIDEO }
+                when {
+                    files.isNotEmpty() -> moveFiles(files)
+                    media.isEmpty() -> clearPending()
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
+                        // Android 11+: system trash, no copy and no extra free space needed
+                        try {
+                            val sender = SystemTrash.trashRequest(app, media.map { Uri.parse(it.uri) })
+                            pendingAction = PendingAction.TRASH_SYSTEM
+                            pendingImages = media
+                            send(UiEvent.LaunchSystem(sender))
+                        } catch (e: Exception) {
+                            clearPending()
+                            message("ระบบไม่อนุญาตให้ย้ายเข้าถังขยะ: ${e.message}")
+                        }
+                    }
+                    else -> {
+                        // Android 8-10: copy into the app trash, then delete the originals
+                        val st = trash.stage(media)
+                        if (st.staged.isEmpty()) {
+                            message("ย้ายเข้าถังขยะไม่สำเร็จ (พื้นที่เก็บข้อมูลไม่พอหรืออ่านไฟล์ไม่ได้)")
+                            clearPending()
+                        } else {
+                            if (st.failed.isNotEmpty()) message("ข้าม ${st.failed.size} รายการที่คัดลอกไม่สำเร็จ (ไม่ถูกลบ)")
+                            pendingBatchId = st.batchId
+                            pendingImages = st.staged
+                            pendingAction = PendingAction.DELETE_ORIGINALS
+                            val ok = trash.deleteOriginalsDirect(st.batchId)
+                            finishAppTrashBatch(allDeleted = ok)
+                        }
+                    }
+                }
             } catch (e: Throwable) {
                 message("เกิดข้อผิดพลาด: ${e.message}")
                 clearPending()
@@ -441,8 +448,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun moveFiles(files: List<MediaImage>) {
-        viewModelScope.launch(Dispatchers.IO) {
+    /**
+     * Results can be days old. In a duplicate group, delete nothing unless at least one member
+     * that stays behind still exists, so the last copy can never be removed by mistake.
+     */
+    private fun dropWhereKeptCopyIsGone(picked: List<MediaImage>, groups: List<DuplicateGroup>): List<MediaImage> {
+        val pickedIds = picked.map { it.id }.toHashSet()
+        val involved = groups.filter { g -> !g.kind.singleItems && g.items.any { it.image.id in pickedIds } }
+        if (involved.isEmpty()) return picked
+        val survivors = involved.flatMap { g -> g.items.filter { it.image.id !in pickedIds }.map { it.image } }
+        val mediaIds = survivors.filter { it.category == Category.IMAGE || it.category == Category.VIDEO }.map { it.id }
+        val aliveMedia = HashSet<Long>()
+        for (chunk in mediaIds.chunked(400)) {
+            val sel = MediaStore.Files.FileColumns._ID + " IN (" + chunk.joinToString(",") + ")"
+            try {
+                app.contentResolver.query(
+                    MediaStore.Files.getContentUri("external"), arrayOf(MediaStore.Files.FileColumns._ID), sel, null, null,
+                )?.use { c -> while (c.moveToNext()) aliveMedia.add(c.getLong(0)) }
+            } catch (e: Exception) {
+                // cannot check: be safe and treat them as gone
+            }
+        }
+        val drop = HashSet<Long>()
+        for (g in involved) {
+            val alive = g.items.any { gi ->
+                val m = gi.image
+                m.id !in pickedIds && when (m.category) {
+                    Category.IMAGE, Category.VIDEO -> m.id in aliveMedia
+                    Category.FILE -> m.path?.let { java.io.File(it).isFile } ?: false
+                    Category.FOLDER -> true
+                }
+            }
+            if (!alive) g.items.forEach { drop.add(it.image.id) }
+        }
+        return if (drop.isEmpty()) picked else picked.filter { it.id !in drop }
+    }
+
+    private suspend fun moveFiles(files: List<MediaImage>) {
+        run {
             try {
                 val res = fileTrash.moveToTrash(files)
                 if (res.failed.isNotEmpty()) message("ย้ายไม่สำเร็จ ${res.failed.size} ไฟล์ (ไฟล์เดิมยังอยู่)")
@@ -476,13 +519,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val folders = pickedItems(null).filter { it.category == Category.FOLDER }
         if (folders.isEmpty()) return
         _busy.value = true
-        val before = StorageInfo.read(app)
         viewModelScope.launch(Dispatchers.IO) {
+            val before = StorageInfo.read(app)
             try {
                 val (n, failed) = FolderCleaner.delete(folders)
                 val failedIds = failed.map { it.id }.toSet()
                 val done = folders.filter { it.id !in failedIds }
-                if (failed.isNotEmpty()) message("ลบไม่ได้ ${failed.size} โฟลเดอร์ (มีไฟล์ใหม่หรือไม่มีสิทธิ์)")
+                if (failed.isNotEmpty()) message("ลบไม่ได้ ${failed.size} โฟลเดอร์ (มีข้อมูลเพิ่มตั้งแต่สแกน มีข้อมูลในโฟลเดอร์ซ่อน หรือไม่มีสิทธิ์)")
                 if (done.isNotEmpty()) {
                     val ids = done.map { it.id }.toSet()
                     repo.removeImages(ids)
