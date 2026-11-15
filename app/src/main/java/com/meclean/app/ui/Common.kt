@@ -1,7 +1,15 @@
 package com.meclean.app.ui
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.core.content.FileProvider
+import com.meclean.app.model.Category
+import com.meclean.app.model.MediaImage
+import java.io.File
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.compose.foundation.BorderStroke
@@ -54,11 +62,12 @@ import com.meclean.app.ui.theme.LocalPalette
 import com.meclean.app.ui.theme.MeCleanTheme
 
 object Permissions {
-    /** Permissions to request from the system dialog. */
+    /** Permissions to request from the system dialog (photos, videos, notifications). */
     fun required(): Array<String> {
         val list = ArrayList<String>()
         if (Build.VERSION.SDK_INT >= 33) {
             list.add(Manifest.permission.READ_MEDIA_IMAGES)
+            list.add(Manifest.permission.READ_MEDIA_VIDEO)
             list.add(Manifest.permission.POST_NOTIFICATIONS)
         } else {
             list.add(Manifest.permission.READ_EXTERNAL_STORAGE)
@@ -67,15 +76,55 @@ object Permissions {
         return list.toTypedArray()
     }
 
+    private fun ok(context: Context, p: String) =
+        ContextCompat.checkSelfPermission(context, p) == PackageManager.PERMISSION_GRANTED
+
     /** True when the app can read (and on API<=29, delete) the user's photos. */
     fun mediaGranted(context: Context): Boolean {
-        fun ok(p: String) = ContextCompat.checkSelfPermission(context, p) == PackageManager.PERMISSION_GRANTED
         return if (Build.VERSION.SDK_INT >= 33) {
-            ok(Manifest.permission.READ_MEDIA_IMAGES)
+            ok(context, Manifest.permission.READ_MEDIA_IMAGES)
         } else {
-            ok(Manifest.permission.READ_EXTERNAL_STORAGE) &&
-                (Build.VERSION.SDK_INT > 29 || ok(Manifest.permission.WRITE_EXTERNAL_STORAGE))
+            ok(context, Manifest.permission.READ_EXTERNAL_STORAGE) &&
+                (Build.VERSION.SDK_INT > 29 || ok(context, Manifest.permission.WRITE_EXTERNAL_STORAGE))
         }
+    }
+
+    /** Videos need their own permission on Android 13+; older versions share the storage one. */
+    fun videoGranted(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= 33) ok(context, Manifest.permission.READ_MEDIA_VIDEO) else mediaGranted(context)
+
+    /** Documents and empty folders: "All files access" on Android 11+, storage permissions before. */
+    fun filesGranted(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.os.Environment.isExternalStorageManager()
+        } else {
+            ok(context, Manifest.permission.READ_EXTERNAL_STORAGE) &&
+                (Build.VERSION.SDK_INT > 29 || ok(context, Manifest.permission.WRITE_EXTERNAL_STORAGE))
+        }
+
+    /**
+     * Opens the page where the user grants storage access for documents / folders.
+     * Android 11+: the "All files access" switch for MeClean (falls back to the general list).
+     * Returns false below Android 11: the caller uses the normal permission dialog with [required].
+     */
+    fun openFilesSettings(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < 30) return false
+        val pkg = android.net.Uri.parse("package:" + context.packageName)
+        val intents = listOf(
+            android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, pkg),
+            android.content.Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
+            android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg),
+        )
+        for (i in intents) {
+            try {
+                if (context !is android.app.Activity) i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(i)
+                return true
+            } catch (e: Exception) {
+                // try the next one
+            }
+        }
+        return false
     }
 }
 
@@ -242,5 +291,29 @@ fun TabScaffold(
                 }
             }
         }
+    }
+}
+
+/** Opens a photo / video / document in another app (system viewer, player, PDF reader ...). */
+fun openExternally(context: Context, item: MediaImage) {
+    try {
+        val uri: Uri
+        val type: String
+        if (item.category == Category.FILE) {
+            uri = FileProvider.getUriForFile(context, context.packageName + ".files", File(item.path ?: item.uri))
+            type = item.mime.ifBlank { "*/*" }
+        } else {
+            uri = Uri.parse(item.uri)
+            type = item.mime.ifBlank { if (item.category == Category.VIDEO) "video/*" else "image/*" }
+        }
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, type)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (context !is android.app.Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+    } catch (e: ActivityNotFoundException) {
+        Toast.makeText(context, "ไม่มีแอปที่เปิดไฟล์นี้ได้", Toast.LENGTH_SHORT).show()
+    } catch (e: Exception) {
+        Toast.makeText(context, "ไม่มีแอปที่เปิดไฟล์นี้ได้", Toast.LENGTH_SHORT).show()
     }
 }

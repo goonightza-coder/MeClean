@@ -4,8 +4,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -30,7 +32,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -42,6 +46,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -59,7 +64,9 @@ import com.meclean.app.ui.PrimaryButton
 import com.meclean.app.ui.ScreenBackground
 import com.meclean.app.ui.Thumb
 import com.meclean.app.ui.theme.LocalPalette
+import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 private const val MAX_ZOOM = 8f
 private const val DOUBLE_TAP_ZOOM = 2.5f
@@ -86,6 +93,12 @@ fun ViewerScreen(vm: MainViewModel, groupId: Long, startIndex: Int, onBack: () -
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     val ctx = LocalContext.current
+    val countState = rememberUpdatedState(group?.items?.size ?: 0)
+    var showHint by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        delay(2000)
+        showHint = false
+    }
 
     ScreenBackground {
         val p = LocalPalette.current
@@ -145,26 +158,66 @@ fun ViewerScreen(vm: MainViewModel, groupId: Long, startIndex: Int, onBack: () -
                     Modifier
                         .fillMaxSize()
                         .pointerInput(w, h) {
-                            detectTapGestures(
-                                onDoubleTap = { tap ->
-                                    if (scale > 1.05f) {
-                                        scale = 1f
-                                        offset = Offset.Zero
-                                    } else {
-                                        // zoom towards the tapped point
-                                        val center = Offset(w / 2f, h / 2f)
-                                        val target = (center - tap) * (DOUBLE_TAP_ZOOM - 1f)
-                                        scale = DOUBLE_TAP_ZOOM
-                                        offset = clampOffset(target, DOUBLE_TAP_ZOOM, w, h)
+                            val swipePx = 80.dp.toPx()
+                            var lastTapTime = 0L
+                            var lastTapPos = Offset.Zero
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val slop = viewConfiguration.touchSlop
+                                var accumZoom = 1f
+                                var totalPan = Offset.Zero
+                                var pastSlop = false
+                                var multi = false
+                                var lastTime = down.uptimeMillis
+                                do {
+                                    val event = awaitPointerEvent()
+                                    if (event.changes.count { it.pressed } >= 2) multi = true
+                                    val zoom = event.calculateZoom()
+                                    val pan = event.calculatePan()
+                                    event.changes.forEach { if (it.uptimeMillis > lastTime) lastTime = it.uptimeMillis }
+                                    accumZoom *= zoom
+                                    totalPan += pan
+                                    if (!pastSlop && (abs(1f - accumZoom) > 0.03f || totalPan.getDistance() > slop)) pastSlop = true
+                                    if (pastSlop) {
+                                        if (multi || scale > 1.05f) {
+                                            val newScale = (scale * zoom).coerceIn(1f, MAX_ZOOM)
+                                            scale = newScale
+                                            offset = if (newScale <= 1.001f) Offset.Zero else clampOffset(offset + pan, newScale, w, h)
+                                        }
+                                        event.changes.forEach { if (it.positionChanged()) it.consume() }
                                     }
-                                },
-                            )
-                        }
-                        .pointerInput(w, h) {
-                            detectTransformGestures { _, pan, zoom, _ ->
-                                val newScale = (scale * zoom).coerceIn(1f, MAX_ZOOM)
-                                scale = newScale
-                                offset = if (newScale <= 1.001f) Offset.Zero else clampOffset(offset + pan, newScale, w, h)
+                                } while (event.changes.any { it.pressed })
+
+                                if (!pastSlop && !multi) {
+                                    // a tap: two quick taps near each other = double tap
+                                    if (lastTime - lastTapTime <= viewConfiguration.doubleTapTimeoutMillis &&
+                                        (down.position - lastTapPos).getDistance() < 120f
+                                    ) {
+                                        lastTapTime = 0L
+                                        if (scale > 1.05f) {
+                                            scale = 1f
+                                            offset = Offset.Zero
+                                        } else {
+                                            val center = Offset(w / 2f, h / 2f)
+                                            val target = (center - down.position) * (DOUBLE_TAP_ZOOM - 1f)
+                                            scale = DOUBLE_TAP_ZOOM
+                                            offset = clampOffset(target, DOUBLE_TAP_ZOOM, w, h)
+                                        }
+                                    } else {
+                                        lastTapTime = lastTime
+                                        lastTapPos = down.position
+                                    }
+                                } else if (pastSlop && !multi && scale <= 1.05f &&
+                                    abs(totalPan.x) > swipePx && abs(totalPan.x) > abs(totalPan.y)
+                                ) {
+                                    // single-finger horizontal swipe while not zoomed: change image
+                                    val cur = index.coerceIn(0, (countState.value - 1).coerceAtLeast(0))
+                                    if (totalPan.x < 0f) {
+                                        if (cur < countState.value - 1) index = cur + 1
+                                    } else if (cur > 0) {
+                                        index = cur - 1
+                                    }
+                                }
                             }
                         },
                 ) {
@@ -180,6 +233,19 @@ fun ViewerScreen(vm: MainViewModel, groupId: Long, startIndex: Int, onBack: () -
                                 translationX = offset.x
                                 translationY = offset.y
                             },
+                    )
+                }
+                if (showHint && scale <= 1.05f) {
+                    Text(
+                        "ปัดซ้าย-ขวาเพื่อเปลี่ยนรูป",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(10.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0x8C000000))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                 }
                 Text(

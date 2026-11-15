@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -31,6 +32,16 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import android.Manifest
+import android.content.pm.PackageManager
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,7 +59,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.meclean.app.data.formatBytes
+import com.meclean.app.model.Category
 import com.meclean.app.ui.Badge
+import com.meclean.app.ui.BoxScopePlay
+import com.meclean.app.ui.ExtTile
+import com.meclean.app.ui.OnResume
+import com.meclean.app.ui.Permissions
+import com.meclean.app.ui.NoteBox
 import com.meclean.app.ui.GlassCard
 import com.meclean.app.ui.MainViewModel
 import com.meclean.app.ui.OutlineButton
@@ -75,7 +92,7 @@ fun TrashScreen(vm: MainViewModel, onTab: (String) -> Unit) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column {
                     Text("ถังขยะ", color = p.text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                    Text("${items.size} รูป · ${formatBytes(items.sumOf { it.sizeBytes })}", color = p.muted, fontSize = 13.sp)
+                    Text("${items.size} รายการ · ${formatBytes(items.sumOf { it.sizeBytes })}", color = p.muted, fontSize = 13.sp)
                 }
                 OutlineButton(
                     if (items.isNotEmpty() && sel.size == items.size) "ยกเลิกเลือก" else "เลือกทั้งหมด",
@@ -88,9 +105,9 @@ fun TrashScreen(vm: MainViewModel, onTab: (String) -> Unit) {
             GlassCard(Modifier.fillMaxWidth(), corner = 18.dp, padding = 12.dp) {
                 Text(
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        "ใช้ถังขยะของระบบ Android รวมรูปที่ลบจากแอปอื่นด้วย ระบบลบถาวรเองเมื่อครบกำหนด (ประมาณ 30 วัน) พื้นที่จะว่างจริงหลังลบถาวร"
+                        "ใช้ถังขยะของระบบ Android รวมรายการที่ลบจากแอปอื่นด้วย ระบบลบถาวรเองเมื่อครบกำหนด (ประมาณ 30 วัน) พื้นที่จะว่างจริงหลังลบถาวร"
                     } else {
-                        "รูปในถังขยะจะถูกลบถาวรอัตโนมัติเมื่อครบ 30 วัน พื้นที่เก็บข้อมูลจะว่างจริงหลังลบถาวร"
+                        "รายการในถังขยะจะถูกลบถาวรอัตโนมัติเมื่อครบ 30 วัน พื้นที่เก็บข้อมูลจะว่างจริงหลังลบถาวร"
                     },
                     color = p.muted, fontSize = 13.sp, lineHeight = 19.sp,
                 )
@@ -116,7 +133,16 @@ fun TrashScreen(vm: MainViewModel, onTab: (String) -> Unit) {
                                 .border(BorderStroke(if (isSel) 3.dp else 1.dp, if (isSel) p.accent else p.cardBorder), shape)
                                 .clickable(role = Role.Checkbox) { vm.toggleTrashSelect(t.id) },
                         ) {
-                            Thumb(t.thumbModel, Modifier.fillMaxSize(), sizePx = 300)
+                            if (t.category == Category.FILE) {
+                                Box(Modifier.fillMaxSize().background(p.track), contentAlignment = Alignment.Center) {
+                                    ExtTile(t.displayName, Modifier.size(48.dp), corner = 12.dp, fontSize = 13)
+                                }
+                            } else {
+                                Thumb(t.thumbModel, Modifier.fillMaxSize(), sizePx = 300)
+                                if (t.category == Category.VIDEO) {
+                                    BoxScopePlay(Modifier.align(Alignment.Center), size = 32.dp)
+                                }
+                            }
                             Badge(
                                 "เหลือ ${t.daysLeft(now)} วัน",
                                 Color(0xEBFFFFFF), Color(0xFF3B2FA0),
@@ -138,7 +164,7 @@ fun TrashScreen(vm: MainViewModel, onTab: (String) -> Unit) {
         if (confirm) {
             AlertDialog(
                 onDismissRequest = { confirm = false },
-                title = { Text("ลบถาวร ${sel.size} รูป?") },
+                title = { Text("ลบถาวร ${sel.size} รายการ?") },
                 text = { Text("ลบแล้วกู้คืนไม่ได้อีก") },
                 confirmButton = {
                     TextButton(onClick = { confirm = false; vm.deleteSelectedTrashForever() }) { Text("ลบถาวร") }
@@ -251,8 +277,11 @@ fun SettingsScreen(vm: MainViewModel, onTab: (String) -> Unit) {
                     onChange = { on -> vm.updateSettings { st -> st.copy(notifyWhenDone = on) } },
                 )
             }
+            ReminderSection(vm, s)
+            DocumentsSection(vm, s)
+            MemorySection(vm)
             Text(
-                "MeClean 1.2 · ทำงานในเครื่อง ไม่อัปโหลดรูป",
+                "MeClean 1.3 · ทำงานในเครื่อง ไม่อัปโหลดรูป",
                 color = p.muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 4.dp),
             )
         }
@@ -305,4 +334,203 @@ private fun RuleChip(label: String, rule: String, current: List<String>, onToggl
             .clickable(role = Role.Button) { onToggle(rule) }
             .padding(horizontal = 14.dp, vertical = 10.dp),
     )
+}
+
+private val DAY_LABELS = listOf("อา", "จ", "อ", "พ", "พฤ", "ศ", "ส")
+private val DAY_NAMES = listOf("อาทิตย์", "จันทร์", "อังคาร", "พุธ", "พฤหัสบดี", "ศุกร์", "เสาร์")
+
+@Composable
+private fun SectionTitle(text: String) {
+    val p = LocalPalette.current
+    Text(text, color = p.muted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+}
+
+@Composable
+private fun SmallAction(text: String, onClick: () -> Unit, enabled: Boolean = true) {
+    OutlineButton(text, onClick = onClick, enabled = enabled, modifier = Modifier.heightIn(min = 44.dp))
+}
+
+@Composable
+private fun StepButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    val p = LocalPalette.current
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        Modifier
+            .size(44.dp)
+            .clip(shape)
+            .background(p.card)
+            .border(BorderStroke(1.dp, p.cardBorder), shape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = if (enabled) p.accent else p.muted, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun ReminderSection(vm: MainViewModel, s: com.meclean.app.data.UiSettings) {
+    val p = LocalPalette.current
+    val ctx = LocalContext.current
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            vm.updateSettings { st -> st.copy(reminderEnabled = true) }
+        } else {
+            Toast.makeText(ctx, "ยังไม่ได้อนุญาตการแจ้งเตือน เปิดได้ที่ การตั้งค่าระบบ > แอป > MeClean", Toast.LENGTH_LONG).show()
+        }
+    }
+    SectionTitle("แจ้งเตือน")
+    GlassCard(Modifier.fillMaxWidth()) {
+        ToggleRow(
+            label = "เตือนประจำสัปดาห์",
+            sub = "ทุกวัน${DAY_NAMES[(s.reminderDay - 1).coerceIn(0, 6)]} ${String.format(Locale.US, "%02d:00", s.reminderHour)} · บอกจำนวนรูป/วิดีโอ/ไฟล์ซ้ำใหม่",
+            checked = s.reminderEnabled,
+            onChange = { on ->
+                if (!on) {
+                    vm.updateSettings { st -> st.copy(reminderEnabled = false) }
+                } else if (Build.VERSION.SDK_INT >= 33 &&
+                    ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    vm.updateSettings { st -> st.copy(reminderEnabled = true) }
+                }
+            },
+        )
+        Spacer(Modifier.height(6.dp))
+        Text("วัน", color = p.muted, fontSize = 12.sp)
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (day in 1..7) {
+                val on = s.reminderDay == day
+                val shape = RoundedCornerShape(12.dp)
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = 44.dp)
+                        .clip(shape)
+                        .background(if (on) p.accent else p.card)
+                        .border(BorderStroke(1.dp, p.cardBorder), shape)
+                        .clickable(role = Role.RadioButton) { vm.updateSettings { st -> st.copy(reminderDay = day) } },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        DAY_LABELS[day - 1],
+                        color = if (on) (if (p.dark) Color(0xFF1E1B4B) else Color.White) else p.accent,
+                        fontSize = 13.sp,
+                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("เวลา", color = p.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                StepButton("−") { vm.updateSettings { st -> st.copy(reminderHour = (st.reminderHour + 23) % 24) } }
+                Text(String.format(Locale.US, "%02d:00", s.reminderHour), color = p.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                StepButton("+") { vm.updateSettings { st -> st.copy(reminderHour = (st.reminderHour + 1) % 24) } }
+            }
+        }
+    }
+}
+
+private val ALL_FILE_TYPES = listOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv")
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DocumentsSection(vm: MainViewModel, s: com.meclean.app.data.UiSettings) {
+    val p = LocalPalette.current
+    val ctx = LocalContext.current
+    var filesOk by remember { mutableStateOf(Permissions.filesGranted(ctx)) }
+    OnResume { filesOk = Permissions.filesGranted(ctx) }
+    val legacyLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
+        filesOk = Permissions.filesGranted(ctx)
+    }
+    SectionTitle("ไฟล์เอกสาร")
+    GlassCard(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                Text("สิทธิ์เข้าถึงไฟล์ทั้งหมด", color = p.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    if (filesOk) "เปิดแล้ว" else "ยังไม่ได้เปิด · จำเป็นสำหรับหมวด \"ไฟล์\"",
+                    color = p.muted, fontSize = 12.sp,
+                )
+            }
+            if (!filesOk) {
+                SmallAction("เปิดสิทธิ์", onClick = {
+                    if (!Permissions.openFilesSettings(ctx)) legacyLauncher.launch(Permissions.required())
+                })
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text("ชนิดไฟล์", color = p.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(8.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (t in ALL_FILE_TYPES) {
+                val on = t in s.fileTypes
+                val shape = RoundedCornerShape(16.dp)
+                Text(
+                    t,
+                    color = if (on) (if (p.dark) Color(0xFF1E1B4B) else Color.White) else p.accent,
+                    fontSize = 13.sp,
+                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                    modifier = Modifier
+                        .heightIn(min = 40.dp)
+                        .clip(shape)
+                        .background(if (on) p.accent else p.card)
+                        .border(BorderStroke(1.dp, p.cardBorder), shape)
+                        .clickable(role = Role.Checkbox) {
+                            vm.updateSettings { st ->
+                                val next = if (t in st.fileTypes) st.fileTypes - t else st.fileTypes + t
+                                if (next.isEmpty()) st else st.copy(fileTypes = next)
+                            }
+                        }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        ToggleRow(
+            label = "ตรวจเวอร์ชันใกล้เคียง",
+            sub = "ช้าลงเล็กน้อย · ไม่เลือกอัตโนมัติ",
+            checked = s.nearVersions,
+            onChange = { on -> vm.updateSettings { st -> st.copy(nearVersions = on) } },
+        )
+        ToggleRow(
+            label = "รวมไฟล์ซ่อน",
+            sub = "ไฟล์ซ่อนส่วนใหญ่เป็นแคชของแอป เปิดเมื่อจำเป็นเท่านั้น",
+            checked = s.includeHidden,
+            onChange = { on -> vm.updateSettings { st -> st.copy(includeHidden = on) } },
+        )
+    }
+}
+
+@Composable
+private fun MemorySection(vm: MainViewModel) {
+    val p = LocalPalette.current
+    val memory by vm.memory.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { vm.refreshMemory() }
+    val last = vm.lastScanMs()
+    SectionTitle("ความจำของแอป")
+    GlassCard(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                Text("กลุ่มที่ยืนยันว่าไม่ใช่ภาพซ้ำ", color = p.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text("${memory.first} กลุ่ม · จะไม่แสดงอีก", color = p.muted, fontSize = 12.sp)
+            }
+            SmallAction("ล้าง", onClick = { vm.clearIgnored() }, enabled = memory.first > 0)
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                Text("ผลสแกนที่บันทึกไว้", color = p.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    if (last > 0) SimpleDateFormat("d MMM HH:mm", Locale("th", "TH")).format(Date(last)) + " · " + formatBytes(memory.second)
+                    else "ยังไม่มี · " + formatBytes(memory.second),
+                    color = p.muted, fontSize = 12.sp,
+                )
+            }
+            SmallAction("ล้าง", onClick = { vm.clearSavedResult() }, enabled = memory.second > 0)
+        }
+    }
 }

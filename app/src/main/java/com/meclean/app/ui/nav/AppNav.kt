@@ -7,7 +7,9 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
@@ -46,6 +48,16 @@ fun AppNav() {
             Toast.makeText(ctx, "ยังไม่ได้รับอนุญาต เปิดสิทธิ์รูปภาพได้ที่ การตั้งค่าระบบ > แอป > MeClean", Toast.LENGTH_LONG).show()
         }
     }
+
+    // permission dialog opened from a home category card (stays on the home screen)
+    val catPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
+        vm.refreshBuckets()
+        vm.refreshStorage()
+    }
+
+    // refresh the free-space numbers whenever the result changes (deleting items changes free space)
+    val result by vm.result.collectAsStateWithLifecycle()
+    LaunchedEffect(result) { vm.refreshStorage() }
 
     LaunchedEffect(Unit) {
         vm.events.collect { e ->
@@ -88,15 +100,11 @@ fun AppNav() {
             HomeScreen(
                 vm = vm,
                 onTab = onTab,
-                onScan = {
-                    if (Permissions.mediaGranted(ctx)) {
-                        vm.startScan()
-                        nav.navigate("scanning")
-                    } else {
-                        nav.navigate("permission")
-                    }
+                onScan = { allowed ->
+                    if (vm.startScan(allowed)) nav.navigate("scanning")
                 },
                 onOpenScanning = { nav.navigate("scanning") },
+                onRequestPermission = { catPermLauncher.launch(Permissions.required()) },
             )
         }
         composable("scanning") {

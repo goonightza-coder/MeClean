@@ -1,59 +1,75 @@
 package com.meclean.app.ui.screens
 
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PhotoLibrary
-import androidx.compose.material.icons.outlined.Schedule
-import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.meclean.app.data.CatState
 import com.meclean.app.data.formatBytes
-import com.meclean.app.model.MatchKind
+import com.meclean.app.model.Category
 import com.meclean.app.model.ScanPhase
 import com.meclean.app.ui.GlassCard
 import com.meclean.app.ui.MainViewModel
+import com.meclean.app.ui.OnResume
 import com.meclean.app.ui.OutlineButton
+import com.meclean.app.ui.Permissions
 import com.meclean.app.ui.PrimaryButton
 import com.meclean.app.ui.ScreenBackground
 import com.meclean.app.ui.TabScaffold
 import com.meclean.app.ui.clickableNoRipple
+import com.meclean.app.ui.icon
+import com.meclean.app.ui.label
 import com.meclean.app.ui.theme.LocalPalette
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -111,38 +127,62 @@ private fun Bullet(icon: ImageVector, title: String, sub: String) {
     }
 }
 
+private fun readPerms(ctx: android.content.Context): Map<Category, Boolean> = mapOf(
+    Category.IMAGE to Permissions.mediaGranted(ctx),
+    Category.VIDEO to Permissions.videoGranted(ctx),
+    Category.FILE to Permissions.filesGranted(ctx),
+    Category.FOLDER to Permissions.filesGranted(ctx),
+)
+
+private val PinkArc = Color(0xFFF472B6)
+
+/**
+ * [onScan] gets the categories whose permission is granted. [onRequestPermission] opens the
+ * runtime permission dialog (photos / videos, and documents on Android 10 and older).
+ */
 @Composable
 fun HomeScreen(
     vm: MainViewModel,
     onTab: (String) -> Unit,
-    onScan: () -> Unit,
+    onScan: (Set<Category>) -> Unit,
     onOpenScanning: () -> Unit,
+    onRequestPermission: () -> Unit,
 ) {
+    val ctx = LocalContext.current
     val result by vm.result.collectAsStateWithLifecycle()
     val progress by vm.progress.collectAsStateWithLifecycle()
-    val trashItems by vm.trashItems.collectAsStateWithLifecycle()
+    val storage by vm.storage.collectAsStateWithLifecycle()
+    val counts by vm.mediaCounts.collectAsStateWithLifecycle()
+    val settings by vm.settings.collectAsStateWithLifecycle()
     val running = progress.phase != ScanPhase.IDLE && progress.phase != ScanPhase.DONE &&
         progress.phase != ScanPhase.CANCELLED && progress.phase != ScanPhase.ERROR
 
+    var perms by remember { mutableStateOf(readPerms(ctx)) }
+    OnResume {
+        perms = readPerms(ctx)
+        vm.refreshStorage()
+    }
+
     TabScaffold(currentRoute = "home", onTab = onTab) {
         val p = LocalPalette.current
-        val groups = result?.groups.orEmpty()
-        val savable = groups.sumOf { it.savableBytes }
-        val totalBytes = result?.totalBytes ?: 0L
-        val frac = if (totalBytes > 0) (savable.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+        val savable = result?.groups.orEmpty().sumOf { it.savableBytes }
+        val total = storage.totalBytes
+        val usedF = if (total > 0) (storage.usedBytes.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+        val cleanF = if (total > 0) (savable.toFloat() / total.toFloat()).coerceIn(0f, usedF) else 0f
+        val ready = Category.values().filter { it in settings.categories && perms[it] == true }
 
         // Sized from the real space left above the tab bar, so it fits without scrolling.
         // Scrolling stays as a fallback for very short screens or large system font sizes.
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val h = maxHeight
-            val ring = (h * 0.34f).coerceIn(140.dp, 210.dp)
+            val ring = (h * 0.29f).coerceIn(124.dp, 200.dp)
             val small = h < 640.dp
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .heightIn(min = h)
-                    .padding(horizontal = 22.dp, vertical = if (small) 8.dp else 14.dp),
+                    .padding(horizontal = 20.dp, vertical = if (small) 8.dp else 14.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column {
@@ -150,9 +190,9 @@ fun HomeScreen(
                     Text("MeClean", color = p.text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 }
                 Column(
-                    Modifier.fillMaxWidth().padding(vertical = if (small) 6.dp else 10.dp),
+                    Modifier.fillMaxWidth().padding(vertical = if (small) 4.dp else 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(if (small) 8.dp else 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (small) 6.dp else 10.dp),
                 ) {
                     Box(Modifier.size(ring), contentAlignment = Alignment.Center) {
                         val track = p.track
@@ -162,58 +202,125 @@ fun HomeScreen(
                             val inset = Offset(stroke / 2, stroke / 2)
                             val sz = Size(size.width - stroke, size.height - stroke)
                             drawArc(track, -90f, 360f, false, inset, sz, style = Stroke(stroke))
-                            if (frac > 0f) drawArc(arc, -90f, 360f * frac, false, inset, sz, style = Stroke(stroke, cap = StrokeCap.Round))
+                            val base = (usedF - cleanF).coerceAtLeast(0f)
+                            if (base > 0f) drawArc(arc, -90f, 360f * base, false, inset, sz, style = Stroke(stroke, cap = StrokeCap.Butt))
+                            if (cleanF > 0f) drawArc(PinkArc, -90f + 360f * base, 360f * cleanF, false, inset, sz, style = Stroke(stroke, cap = StrokeCap.Butt))
                         }
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(if (result == null) "ยังไม่ได้สแกน" else "ล้างได้ประมาณ", color = p.muted, fontSize = 13.sp)
+                            Text("พื้นที่ว่าง", color = p.muted, fontSize = 13.sp)
                             Text(
-                                if (result == null) "—" else formatBytes(savable),
-                                color = p.text, fontSize = if (ring < 180.dp) 28.sp else 36.sp, fontWeight = FontWeight.Bold,
+                                if (total > 0) "${gb(storage.freeBytes)} GB" else "—",
+                                color = p.text, fontSize = if (ring < 170.dp) 26.sp else 32.sp, fontWeight = FontWeight.Bold,
                             )
-                            if (result != null) Text("จาก ${formatBytes(totalBytes)} ที่สแกน", color = p.muted, fontSize = 12.sp)
+                            if (total > 0) Text("ใช้ ${gb(storage.usedBytes)} จาก ${gb(total)} GB", color = p.muted, fontSize = 12.sp)
                         }
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        LegendDot(p.accent, "ใช้แล้ว")
+                        LegendDot(PinkArc, if (savable > 0) "ล้างได้ ${formatBytes(savable)}" else "ล้างได้")
+                        LegendDot(p.track, "ว่าง")
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val cats = Category.values().toList()
+                    for (row in cats.chunked(2)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            for (c in row) {
+                                val ok = perms[c] == true
+                                val sub = when {
+                                    !ok -> "ต้องเปิดสิทธิ์"
+                                    c == Category.IMAGE && counts.first >= 0 -> "${thousands(counts.first)} รูป"
+                                    c == Category.VIDEO && counts.second >= 0 -> "${thousands(counts.second)} คลิป"
+                                    else -> "พร้อมสแกน"
+                                }
+                                CategoryCard(
+                                    cat = c,
+                                    subtitle = sub,
+                                    ticked = ok && c in settings.categories,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    if (ok) {
+                                        vm.toggleCategory(c)
+                                    } else if (c == Category.IMAGE || c == Category.VIDEO) {
+                                        onRequestPermission()
+                                    } else if (!Permissions.openFilesSettings(ctx)) {
+                                        onRequestPermission()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Column(
+                    Modifier.fillMaxWidth().padding(top = if (small) 8.dp else 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     if (running) {
                         PrimaryButton("ดูความคืบหน้าการสแกน", onClick = onOpenScanning, modifier = Modifier.fillMaxWidth().height(54.dp))
                     } else {
-                        PrimaryButton("สแกนรูปซ้ำ", onClick = onScan, modifier = Modifier.fillMaxWidth().height(54.dp))
+                        PrimaryButton(
+                            "สแกน ${ready.size} หมวด",
+                            onClick = { onScan(ready.toSet()) },
+                            modifier = Modifier.fillMaxWidth().height(54.dp),
+                            enabled = ready.isNotEmpty(),
+                        )
                     }
                     val last = vm.lastScanMs()
                     Text(
-                        if (last > 0) "สแกนล่าสุด ${formatDate(last)} · ${vm.lastScanImages()} รูป" else "ยังไม่เคยสแกน",
-                        color = p.muted, fontSize = 12.sp,
+                        if (last > 0) "สแกนล่าสุด ${formatDate(last)} · เปิดดูผลเดิมได้แม้ปิดแอปไปแล้ว"
+                        else "ยังไม่เคยสแกน · เลือกหมวดที่ต้องการแล้วกดสแกน",
+                        color = p.muted, fontSize = 12.sp, textAlign = TextAlign.Center,
                     )
-                }
-                val exact = groups.filter { it.kind == MatchKind.EXACT }
-                val similar = groups.filter { it.kind == MatchKind.SIMILAR || it.kind == MatchKind.AI_SIMILAR }
-                val blurry = groups.filter { it.kind == MatchKind.BLURRY }
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        StatCard("ซ้ำตรงกัน", exact.size.toString(), formatBytes(exact.sumOf { it.savableBytes }), Modifier.weight(1f))
-                        StatCard("คล้ายกัน", similar.size.toString(), formatBytes(similar.sumOf { it.savableBytes }), Modifier.weight(1f))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        StatCard("ภาพเบลอ/มืด", blurry.size.toString(), formatBytes(blurry.sumOf { it.savableBytes }), Modifier.weight(1f))
-                        StatCard("ถังขยะ", trashItems.size.toString(), formatBytes(trashItems.sumOf { it.sizeBytes }), Modifier.weight(1f))
-                    }
                 }
             }
         }
     }
 }
 
+/** Decimal GB like the system Settings app (128 GB phone = 128). */
+private fun gb(bytes: Long): String {
+    val v = bytes / 1_000_000_000.0
+    return if (v < 10.0) String.format(Locale.US, "%.1f", v) else String.format(Locale.US, "%.0f", v)
+}
+
+private fun thousands(n: Int): String = String.format(Locale.US, "%,d", n)
+
 @Composable
-private fun StatCard(label: String, value: String, sub: String, modifier: Modifier) {
+private fun LegendDot(color: Color, text: String) {
     val p = LocalPalette.current
-    GlassCard(modifier = modifier, corner = 18.dp, padding = 12.dp) {
-        Text(label, color = p.muted, fontSize = 12.sp, maxLines = 1)
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            Text(value, color = p.text, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-            Text(sub, color = p.accent, fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(start = 6.dp, bottom = 3.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(9.dp).clip(CircleShape).background(color))
+        Text(text, color = p.muted, fontSize = 12.sp, maxLines = 1)
+    }
+}
+
+@Composable
+private fun CategoryCard(cat: Category, subtitle: String, ticked: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val p = LocalPalette.current
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        modifier = modifier
+            .heightIn(min = 60.dp)
+            .clip(shape)
+            .background(if (ticked) p.accentSoft else p.card)
+            .border(BorderStroke(if (ticked) 1.5.dp else 1.dp, if (ticked) p.accent else p.cardBorder), shape)
+            .clickable(role = Role.Checkbox, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(cat.icon(), contentDescription = null, tint = p.accent, modifier = Modifier.size(22.dp))
+        Column(Modifier.weight(1f)) {
+            Text(cat.label(), color = p.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Text(subtitle, color = p.muted, fontSize = 11.sp, maxLines = 1)
+        }
+        if (ticked) {
+            Box(Modifier.size(22.dp).clip(CircleShape).background(p.accent), contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.Check, contentDescription = "เลือกอยู่", tint = if (p.dark) Color(0xFF1E1B4B) else Color.White, modifier = Modifier.size(14.dp))
+            }
+        } else {
+            Box(Modifier.size(20.dp).clip(CircleShape).border(BorderStroke(1.5.dp, p.muted), CircleShape))
         }
     }
 }
@@ -224,8 +331,9 @@ private fun formatDate(ms: Long): String =
 @Composable
 fun ScanningScreen(vm: MainViewModel, onBackHome: () -> Unit, onFinished: () -> Unit) {
     val progress by vm.progress.collectAsStateWithLifecycle()
+    val cats by vm.categoryProgress.collectAsStateWithLifecycle()
+    val paused by vm.paused.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
-    val aiAvailable by vm.aiAvailable.collectAsStateWithLifecycle()
 
     val ctx = LocalContext.current
     LaunchedEffect(progress.phase) {
@@ -240,18 +348,31 @@ fun ScanningScreen(vm: MainViewModel, onBackHome: () -> Unit, onFinished: () -> 
         }
     }
 
-    val aiOn = settings.aiEnabled && aiAvailable
-    val steps = buildList {
-        add(ScanPhase.READING_METADATA to "อ่านข้อมูลไฟล์ (metadata)")
-        add(ScanPhase.HASHING to "Hash หาซ้ำเป๊ะ")
-        add(ScanPhase.PERCEPTUAL to "คำนวณความคล้าย (pHash / dHash)")
-        if (aiOn) add(ScanPhase.AI to "AI เทียบเนื้อหารูป")
-        add(ScanPhase.BLUR to "ตรวจภาพเบลอ / มืด")
-        add(ScanPhase.GROUPING to "จัดกลุ่มและเลือกรูปที่ควรเก็บ")
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000)
+            now = System.currentTimeMillis()
+        }
     }
-    val idx = steps.indexOfFirst { it.first == progress.phase }
-    val phaseFrac = if (progress.total > 0) (progress.done.toFloat() / progress.total).coerceIn(0f, 1f) else 0f
-    val overall = if (idx < 0) 0f else ((idx + phaseFrac) / steps.size).coerceIn(0f, 1f)
+
+    val active = Category.values().filter { it in cats.keys }
+        .ifEmpty { Category.values().filter { it in settings.categories } }
+    val overall = if (active.isEmpty()) 0f else active.map { c ->
+        val cp = cats[c]
+        when {
+            cp == null -> 0f
+            cp.state == CatState.DONE || cp.state == CatState.FAILED -> 1f
+            else -> cp.fraction.coerceIn(0f, 1f)
+        }
+    }.average().toFloat().coerceIn(0f, 1f)
+
+    val startedAt = vm.scanStartedAtMs()
+    val etaMin: Int? = if (overall >= 0.03f && startedAt > 0L && now > startedAt && !paused) {
+        val elapsed = now - startedAt
+        val remainingMs = elapsed * (1f - overall) / overall
+        kotlin.math.ceil(remainingMs / 60_000.0).toInt().coerceAtLeast(1)
+    } else null
 
     ScreenBackground {
         val p = LocalPalette.current
@@ -261,10 +382,10 @@ fun ScanningScreen(vm: MainViewModel, onBackHome: () -> Unit, onFinished: () -> 
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("กำลังสแกนรูปภาพ", color = p.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Text("ปิดแอปได้ ระบบจะสแกนต่อเบื้องหลัง", color = p.muted, fontSize = 13.sp)
+                Text(if (paused) "หยุดชั่วคราว" else "กำลังสแกน", color = p.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text("ปิดหน้านี้ได้ แอปจะสแกนต่อและแจ้งเตือนเมื่อเสร็จ", color = p.muted, fontSize = 13.sp, textAlign = TextAlign.Center)
             }
-            Box(Modifier.size(220.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(210.dp), contentAlignment = Alignment.Center) {
                 val track = p.track
                 val arc = p.accent
                 Canvas(Modifier.fillMaxSize()) {
@@ -276,47 +397,58 @@ fun ScanningScreen(vm: MainViewModel, onBackHome: () -> Unit, onFinished: () -> 
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("${(overall * 100).toInt()}%", color = p.text, fontSize = 44.sp, fontWeight = FontWeight.Bold)
-                    if (progress.total > 0) Text("${progress.done} / ${progress.total} รูป", color = p.muted, fontSize = 13.sp)
+                    if (etaMin != null) Text("เหลือประมาณ $etaMin นาที", color = p.muted, fontSize = 13.sp)
                 }
             }
             GlassCard(modifier = Modifier.fillMaxWidth()) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Column {
-                        Text("พบแล้วตอนนี้", color = p.muted, fontSize = 13.sp)
-                        Text("${progress.groupsFound} กลุ่ม", color = p.text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                for (c in Category.values()) {
+                    val cp = cats[c]
+                    val included = c in active
+                    val frac = when {
+                        cp == null -> 0f
+                        cp.state == CatState.DONE -> 1f
+                        else -> cp.fraction.coerceIn(0f, 1f)
                     }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text("ล้างได้ประมาณ", color = p.muted, fontSize = 13.sp)
-                        Text(formatBytes(progress.savableBytes), color = p.accent, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                    val status = when {
+                        !included || cp == null && cats.isNotEmpty() -> "ไม่ได้เลือก"
+                        cp == null -> "รอ"
+                        cp.state == CatState.WAITING -> "รอ"
+                        cp.state == CatState.RUNNING ->
+                            if (cp.total > 0) "กำลังสแกน ${cp.done}/${cp.total}" else "กำลังสแกน"
+                        cp.state == CatState.DONE -> "เสร็จ · พบ ${cp.groupsFound} กลุ่ม"
+                        else -> "ผิดพลาด"
                     }
-                }
-            }
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
-                steps.forEachIndexed { i, (_, label) ->
-                    val done = idx > i
-                    val active = idx == i
-                    Row(
-                        modifier = Modifier.padding(vertical = 7.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            if (done) Icons.Outlined.CheckCircle else Icons.Outlined.Schedule,
-                            contentDescription = null,
-                            tint = if (done || active) p.accent else p.muted,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text(
-                            label,
-                            color = if (done || active) p.text else p.muted,
-                            fontSize = 14.sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                        )
+                    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(c.icon(), contentDescription = null, tint = if (included) p.accent else p.muted, modifier = Modifier.size(22.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(c.label(), color = if (included) p.text else p.muted, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text(status, color = p.muted, fontSize = 12.sp, maxLines = 1)
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(p.track)) {
+                            if (frac > 0f) Box(Modifier.fillMaxWidth(frac).height(4.dp).clip(RoundedCornerShape(2.dp)).background(p.accent))
+                        }
                     }
                 }
             }
-            OutlineButton("ยกเลิกการสแกน", onClick = { vm.cancelScan() }, modifier = Modifier.fillMaxWidth().height(56.dp), danger = true)
-            Spacer(Modifier.width(1.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlineButton(
+                    if (paused) "สแกนต่อ" else "หยุดชั่วคราว",
+                    onClick = { vm.setPaused(!paused) },
+                    modifier = Modifier.weight(1f).height(56.dp),
+                )
+                OutlineButton(
+                    "ยกเลิก",
+                    onClick = {
+                        vm.setPaused(false)
+                        vm.cancelScan()
+                    },
+                    modifier = Modifier.weight(1f).height(56.dp),
+                    danger = true,
+                )
+            }
         }
     }
 }
