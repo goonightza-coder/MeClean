@@ -21,6 +21,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import com.meclean.app.model.ScanPause
 import kotlinx.coroutines.withContext
 import java.util.Random
 import java.util.concurrent.atomic.AtomicInteger
@@ -945,6 +946,7 @@ class DuplicateEngine(
                 launch(dispatcher) {
                     while (true) {
                         ensureActive()
+                        ScanPause.await()
                         val k = next.getAndIncrement()
                         if (k >= count) break
                         try {

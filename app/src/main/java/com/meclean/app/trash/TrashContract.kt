@@ -18,6 +18,8 @@ data class TrashItem(
     val contentUri: String? = null,
     /** system trash: when Android deletes it for good (ms). 0 = use trashedAtMs + keepDays */
     val expiresAtMs: Long = 0L,
+    /** IMAGE, VIDEO or FILE (documents moved by FileTrash). Drives the thumbnail / icon. */
+    val category: com.meclean.app.model.Category = com.meclean.app.model.Category.IMAGE,
 ) {
     val isSystem: Boolean get() = contentUri != null
 
