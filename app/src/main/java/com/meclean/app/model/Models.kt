@@ -115,6 +115,8 @@ data class ScanSettings(
     val aiEnabled: Boolean = true,
     /** Auto-select rule priorities, e.g. "RESOLUTION", "NEWEST", "OLDEST", "SHARPEST". */
     val keepRules: List<String> = listOf("RESOLUTION", "SHARPEST"),
+    /** VIDEO: bucket names the user switched off (videos ignore [includedBuckets]). */
+    val excludedBuckets: Set<String> = emptySet(),
     /** Categories to scan in this run. */
     val categories: Set<Category> = setOf(Category.IMAGE),
     /** FILE: lower-case extensions to include, e.g. "pdf", "docx". */

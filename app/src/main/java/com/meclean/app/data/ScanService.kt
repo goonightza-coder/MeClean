@@ -88,12 +88,12 @@ class ScanService : Service() {
     private fun buildProgress(p: ScanProgress): Notification {
         val b = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("กำลังสแกนรูปซ้ำ")
+            .setContentTitle("กำลังสแกนหาไฟล์ซ้ำ")
             .setContentIntent(openAppIntent())
             .setOnlyAlertOnce(true)
             .setOngoing(true)
         if (p.total > 0) {
-            b.setContentText("${p.done} / ${p.total} รูป · พบ ${p.groupsFound} กลุ่ม")
+            b.setContentText("${p.done} / ${p.total} · พบ ${p.groupsFound} กลุ่ม")
             b.setProgress(p.total, p.done.coerceAtMost(p.total), false)
         } else {
             b.setContentText("กำลังเตรียมข้อมูล")

@@ -6,17 +6,27 @@ import android.content.Intent
 import android.content.IntentSender
 import android.net.Uri
 import android.os.Build
+import android.provider.MediaStore
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.meclean.app.MeCleanApp
+import com.meclean.app.data.CategoryProgress
+import com.meclean.app.data.Reminder
 import com.meclean.app.data.ScanService
+import com.meclean.app.data.StorageInfo
+import com.meclean.app.data.StorageSnapshot
 import com.meclean.app.data.UiSettings
+import com.meclean.app.model.Category
 import com.meclean.app.model.DuplicateGroup
 import com.meclean.app.model.MatchKind
 import com.meclean.app.model.MediaImage
+import com.meclean.app.model.ScanResult
 import com.meclean.app.model.ScanSettings
+import com.meclean.app.model.autoSelectable
+import com.meclean.app.model.singleItems
 import com.meclean.app.scan.MediaStoreReader
+import com.meclean.app.trash.FolderCleaner
 import com.meclean.app.trash.SystemTrash
 import com.meclean.app.trash.TrashItem
 import kotlinx.coroutines.Dispatchers
@@ -38,9 +48,52 @@ sealed interface UiEvent {
     object GoDone : UiEvent
 }
 
+/** Filter chips of the results screen. Which chips show depends on the category tab. */
+enum class GroupFilter { ALL, SCREENSHOTS, CHAT, EXACT, SIMILAR, BLURRY, CONTENT, NEAR }
+
+/** Where a photo / video came from, guessed from its folder. */
+enum class Source { SCREENSHOT, CHAT, OTHER }
+
+private val CHAT_PREFIXES = listOf(
+    "line", "messenger", "whatsapp", "telegram", "facebook", "instagram", "discord",
+    "viber", "wechat", "weixin", "kakaotalk", "signal", "zalo", "snapchat", "tiktok",
+)
+
+fun MediaImage.source(): Source {
+    val parts = ((relativePath ?: "") + "/" + bucket).lowercase()
+        .split('/', '\\').map { it.trim() }.filter { it.isNotEmpty() }
+    if (parts.any { p -> p.contains("screenshot") || p.contains("screen_shot") || p.contains("screencapture") || p.contains("ภาพหน้าจอ") || p == "screen recordings" }) {
+        return Source.SCREENSHOT
+    }
+    if (parts.any { p -> CHAT_PREFIXES.any { c -> p == c || p.startsWith("$c ") || p.startsWith("${c}_") || p.startsWith("$c-") || (c.length > 4 && p.startsWith(c)) } }) {
+        return Source.CHAT
+    }
+    return Source.OTHER
+}
+
+/** Groups shown for a tab + filter, in display order. */
+fun visibleGroups(r: ScanResult?, tab: Category, filter: GroupFilter): List<DuplicateGroup> {
+    val all = r?.groups?.filter { it.category == tab } ?: return emptyList()
+    return all.filter { g ->
+        when (filter) {
+            GroupFilter.ALL -> true
+            GroupFilter.SCREENSHOTS -> g.items.any { it.image.source() == Source.SCREENSHOT }
+            GroupFilter.CHAT -> g.items.any { it.image.source() == Source.CHAT }
+            GroupFilter.EXACT -> g.kind == MatchKind.EXACT
+            GroupFilter.SIMILAR -> g.kind == MatchKind.SIMILAR || g.kind == MatchKind.AI_SIMILAR
+            GroupFilter.BLURRY -> g.kind == MatchKind.BLURRY
+            GroupFilter.CONTENT -> g.kind == MatchKind.CONTENT
+            GroupFilter.NEAR -> g.kind == MatchKind.NEAR
+        }
+    }
+}
+
+enum class BatchKind { SYSTEM, APP, FILE, FOLDER }
+
 /**
- * The last "move to trash". [system] = Android system trash (API 30+), undone with a
- * restore request on [uris]. Otherwise [batchId] is a batch of the app-private trash.
+ * The last "move to trash" / delete. SYSTEM = Android system trash (API 30+), undone with a
+ * restore request on [uris]. APP = app-private trash batch [batchId]. FILE = document trash batch
+ * [batchId]. FOLDER = empty folders deleted for good (no undo).
  */
 data class LastBatch(
     val batchId: Long,
@@ -49,7 +102,27 @@ data class LastBatch(
     val undone: Boolean = false,
     val system: Boolean = false,
     val uris: List<String> = emptyList(),
-)
+    val kind: BatchKind = if (system) BatchKind.SYSTEM else BatchKind.APP,
+    val images: Int = 0,
+    val videos: Int = 0,
+    val files: Int = 0,
+    val folders: Int = 0,
+    /** Free space before and after, for the "before -> after" card. */
+    val spaceBefore: StorageSnapshot? = null,
+    val spaceAfter: StorageSnapshot? = null,
+) {
+    val canUndo: Boolean get() = kind != BatchKind.FOLDER && !undone
+
+    /** e.g. "24 รูป 2 วิดีโอ" */
+    val label: String
+        get() = buildList {
+            if (images > 0) add("$images รูป")
+            if (videos > 0) add("$videos วิดีโอ")
+            if (files > 0) add("$files ไฟล์")
+            if (folders > 0) add("$folders โฟลเดอร์")
+            if (isEmpty()) add("$count รายการ")
+        }.joinToString(" ")
+}
 
 private enum class PendingAction { TRASH_SYSTEM, DELETE_ORIGINALS, UNDO_SYSTEM, RESTORE_SYSTEM, PURGE_SYSTEM }
 
@@ -57,9 +130,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as MeCleanApp
     private val repo = app.scanRepo
     private val trash = app.trash
+    private val fileTrash = app.fileTrash
 
     val settings: StateFlow<UiSettings> = app.settings.state
     val progress = repo.progress
+    val categoryProgress: StateFlow<Map<Category, CategoryProgress>> = repo.categories
+    val paused: StateFlow<Boolean> = repo.paused
     val result = repo.result
 
     private val _aiAvailable = MutableStateFlow(false)
@@ -68,8 +144,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _selected = MutableStateFlow<Set<Long>>(emptySet())
     val selected: StateFlow<Set<Long>> = _selected.asStateFlow()
 
-    private val _filter = MutableStateFlow<MatchKind?>(null)
-    val filter: StateFlow<MatchKind?> = _filter.asStateFlow()
+    /** Category tab on the results screen. */
+    private val _tab = MutableStateFlow(Category.IMAGE)
+    val tab: StateFlow<Category> = _tab.asStateFlow()
+
+    private val _filter = MutableStateFlow(GroupFilter.ALL)
+    val filter: StateFlow<GroupFilter> = _filter.asStateFlow()
 
     private val _buckets = MutableStateFlow<List<Pair<String, Int>>>(emptyList())
     val buckets: StateFlow<List<Pair<String, Int>>> = _buckets.asStateFlow()
@@ -86,6 +166,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
+    /** Phone storage (total / free). Refreshed by [refreshStorage]. */
+    private val _storage = MutableStateFlow(StorageSnapshot(0L, 0L))
+    val storage: StateFlow<StorageSnapshot> = _storage.asStateFlow()
+
+    /** Number of photos / videos in the gallery, for the home cards (-1 = unknown). */
+    private val _mediaCounts = MutableStateFlow(-1 to -1)
+    val mediaCounts: StateFlow<Pair<Int, Int>> = _mediaCounts.asStateFlow()
+
     /** Buffered channel: an event sent while the screen is being recreated waits instead of being lost. */
     private val _events = Channel<UiEvent>(Channel.BUFFERED)
     val events: Flow<UiEvent> = _events.receiveAsFlow()
@@ -94,18 +182,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         r?.groups?.sumOf { g -> g.items.filter { it.image.id in sel }.sumOf { it.image.sizeBytes } } ?: 0L
     }.stateIn(viewModelScope, SharingStarted.Eagerly, 0L)
 
+    /** Selected item count in the current tab (the number on the delete button). */
+    val selectedInTab: StateFlow<Int> = combine(result, _selected, _tab) { r, sel, t ->
+        r?.groups?.filter { it.category == t }?.sumOf { g -> g.items.count { it.image.id in sel } } ?: 0
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
     // state of the system dialog / app-trash batch currently in flight (guarded by _busy)
     private var pendingAction: PendingAction? = null
     private var pendingBatchId: Long = 0L
     private var pendingImages: List<MediaImage> = emptyList()
     private var pendingTrashIds: List<Long> = emptyList()
+    private var pendingSpaceBefore: StorageSnapshot? = null
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
             _aiAvailable.value = app.embedder.isAvailable
             runCatching { trash.purgeExpired(30) }
+            runCatching { fileTrash.purgeExpired(30) }
             refreshTrashInternal()
         }
+        refreshStorage()
     }
 
     private fun send(e: UiEvent) {
@@ -114,12 +210,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun message(text: String) = send(UiEvent.Message(text))
 
+    // ---------- home ----------
+
+    fun refreshStorage() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _storage.value = StorageInfo.read(app)
+            _mediaCounts.value = countMedia(MediaStore.Images.Media.EXTERNAL_CONTENT_URI) to
+                countMedia(MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+        }
+    }
+
+    private fun countMedia(uri: Uri): Int = try {
+        app.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.count } ?: -1
+    } catch (e: Exception) {
+        -1
+    }
+
+    /** Tick / untick a category card on the home screen. */
+    fun toggleCategory(c: Category) {
+        app.settings.update { s ->
+            val next = if (c in s.categories) s.categories - c else s.categories + c
+            s.copy(categories = next)
+        }
+    }
+
     // ---------- scan ----------
 
-    /** Must be called from the UI (main thread, app in foreground) so the foreground service may start. */
-    fun startScan() {
-        if (repo.isRunning) return
-        repo.prepare()
+    /**
+     * Must be called from the UI (main thread, app in foreground) so the foreground service may
+     * start. [allowed] = categories whose permission is granted (the UI checks); the others are
+     * skipped. Returns false (and does nothing) when no category can be scanned.
+     */
+    fun startScan(allowed: Set<Category>): Boolean {
+        if (repo.isRunning) return true
+        val s = settings.value
+        val cats = s.categories.intersect(allowed)
+        if (cats.isEmpty()) {
+            message("เลือกหมวดที่จะสแกนก่อน (และเปิดสิทธิ์ของหมวดนั้น)")
+            return false
+        }
+        repo.prepare(cats)
         val ctx: Context = app
         // Start the foreground service right away, while the app is certainly in the foreground
         // (Android 12+ forbids starting it from the background). It stops itself on IDLE/DONE.
@@ -129,28 +259,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // scan still runs; only the notification / background keep-alive is missing
         }
         viewModelScope.launch(Dispatchers.IO) {
-            val s = settings.value
-            val all = runCatching { MediaStoreReader.listBuckets(ctx).map { it.first } }.getOrDefault(emptyList())
-            val included: Set<String> =
-                if (s.excludedBuckets.isEmpty()) emptySet() else all.filter { it !in s.excludedBuckets }.toSet()
-            if (s.excludedBuckets.isNotEmpty() && included.isEmpty()) {
-                repo.reset()
-                message("ยังไม่ได้เลือกโฟลเดอร์ที่จะสแกน (ตั้งค่า)")
-                return@launch
+            var included: Set<String> = emptySet()
+            if (Category.IMAGE in cats && s.excludedBuckets.isNotEmpty()) {
+                val all = runCatching { MediaStoreReader.listBuckets(ctx).map { it.first } }.getOrDefault(emptyList())
+                included = all.filter { it !in s.excludedBuckets }.toSet()
+                if (included.isEmpty() && cats.size == 1) {
+                    repo.reset()
+                    message("ยังไม่ได้เลือกโฟลเดอร์ที่จะสแกน (ตั้งค่า)")
+                    return@launch
+                }
             }
+            val scanCats = if (Category.IMAGE in cats && s.excludedBuckets.isNotEmpty() && included.isEmpty()) cats - Category.IMAGE else cats
             _selected.value = emptySet()
             repo.start(
                 ScanSettings(
                     similarityPercent = s.similarityPercent,
                     includedBuckets = included,
+                    excludedBuckets = s.excludedBuckets,
                     aiEnabled = s.aiEnabled && _aiAvailable.value,
                     keepRules = s.keepRules,
+                    categories = scanCats,
+                    fileTypes = s.fileTypes,
+                    nearVersions = s.nearVersions,
+                    includeHidden = s.includeHidden,
                 )
             )
         }
+        // open the results on the first category scanned
+        _tab.value = Category.values().first { it in cats }
+        _filter.value = GroupFilter.ALL
+        return true
     }
 
     fun cancelScan() = repo.cancel()
+
+    fun setPaused(p: Boolean) = repo.setPaused(p)
+
+    fun scanStartedAtMs(): Long = repo.startedAtMs
 
     fun refreshBuckets() {
         viewModelScope.launch(Dispatchers.IO) {
@@ -158,9 +303,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ---------- selection ----------
+    // ---------- results / selection ----------
 
-    fun setFilter(kind: MatchKind?) { _filter.value = kind }
+    fun setTab(c: Category) {
+        if (_tab.value != c) _filter.value = GroupFilter.ALL
+        _tab.value = c
+    }
+
+    fun setFilter(f: GroupFilter) { _filter.value = f }
 
     fun toggleSelect(imageId: Long) {
         _selected.value = _selected.value.toMutableSet().also { if (!it.add(imageId)) it.remove(imageId) }
@@ -169,15 +319,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun clearSelection() { _selected.value = emptySet() }
 
     /**
-     * One-tap auto select: in every duplicate group (exact, similar and AI) pick every image except
-     * the one the engine recommends keeping. Lone blurry/dark images are never auto-picked, and
-     * picks the user made on them are kept. Each group always keeps one image when moved.
+     * One-tap auto select for the groups on screen (current tab + filter): in every duplicate
+     * group pick every item except the one the engine recommends keeping. Really empty folders
+     * are picked entirely. Lone blurry photos, near versions and folders holding hidden files are
+     * never auto-picked. Each duplicate group always keeps one item when moved.
      */
     fun autoSelect() {
-        val r = result.value ?: return
+        val groups = visibleGroups(result.value, _tab.value, _filter.value)
         val ids = _selected.value.toHashSet()
-        for (g in r.groups) {
-            if (g.kind == MatchKind.BLURRY) continue
+        for (g in groups) {
+            if (!g.kind.autoSelectable) continue
+            if (g.kind == MatchKind.EMPTY) {
+                g.items.forEach { ids.add(it.image.id) }
+                continue
+            }
             for (it in g.items) {
                 if (it.recommendedKeep) ids.remove(it.image.id) else ids.add(it.image.id)
             }
@@ -198,41 +353,68 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _selected.value = _selected.value - ids
     }
 
+    /** "Not a duplicate": keep the whole group and hide it from future scans. */
+    fun markNotDuplicate(group: DuplicateGroup) {
+        clearGroupSelection(group)
+        repo.markNotDuplicate(group)
+        message("จำไว้แล้ว กลุ่มนี้จะไม่แสดงอีก (ล้างได้ในตั้งค่า)")
+    }
+
     fun groupById(id: Long): DuplicateGroup? = result.value?.groups?.firstOrNull { it.id == id }
 
-    // ---------- move to trash ----------
+    // ---------- move to trash / delete ----------
 
-    /** [onlyGroupId] = move only the selected items of that group (used by the review screen). */
-    fun moveSelectionToTrash(onlyGroupId: Long? = null) {
-        val r = result.value ?: return
-        if (_busy.value) return
+    /**
+     * Items to remove from the current tab ([onlyGroupId] = only that group). In duplicate groups
+     * one item is always kept, even if the user ticked all of them.
+     */
+    private fun pickedItems(onlyGroupId: Long?): List<MediaImage> {
+        val r = result.value ?: return emptyList()
         val sel = _selected.value
-        if (sel.isEmpty()) return
-        val images = ArrayList<MediaImage>()
+        val tab = _tab.value
+        val out = ArrayList<MediaImage>()
         for (g in r.groups) {
             if (onlyGroupId != null && g.id != onlyGroupId) continue
+            if (onlyGroupId == null && g.category != tab) continue
             val picked = g.items.filter { it.image.id in sel }
             if (picked.isEmpty()) continue
-            // never remove every copy: if the whole group is selected, keep the recommended one
-            val toDelete = if (g.kind != MatchKind.BLURRY && picked.size == g.items.size) {
+            val toDelete = if (!g.kind.singleItems && picked.size == g.items.size) {
                 val keep = g.items.firstOrNull { it.recommendedKeep } ?: g.items.first()
                 picked.filter { it.image.id != keep.image.id }
             } else picked
-            toDelete.forEach { images.add(it.image) }
+            toDelete.forEach { out.add(it.image) }
         }
-        if (images.isEmpty()) return
+        return out
+    }
+
+    /** How many folders [deleteSelectedFolders] would delete (for the confirm dialog). */
+    fun pickedFolderCount(): Int = pickedItems(null).count { it.category == Category.FOLDER }
+
+    /** [onlyGroupId] = move only the selected items of that group (used by the review screen). */
+    fun moveSelectionToTrash(onlyGroupId: Long? = null) {
+        if (_busy.value) return
+        val picked = pickedItems(onlyGroupId)
+        val files = picked.filter { it.category == Category.FILE }
+        val media = picked.filter { it.category == Category.IMAGE || it.category == Category.VIDEO }
+        if (files.isEmpty() && media.isEmpty()) return
         _busy.value = true
+        pendingSpaceBefore = StorageInfo.read(app)
+
+        if (files.isNotEmpty()) {
+            moveFiles(files)
+            return
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             // Android 11+: system trash, no copy and no extra free space needed
             try {
-                val sender = SystemTrash.trashRequest(app, images.map { Uri.parse(it.uri) })
+                val sender = SystemTrash.trashRequest(app, media.map { Uri.parse(it.uri) })
                 pendingAction = PendingAction.TRASH_SYSTEM
-                pendingImages = images
+                pendingImages = media
                 send(UiEvent.LaunchSystem(sender))
             } catch (e: Exception) {
                 clearPending()
-                message("ระบบไม่อนุญาตให้ย้ายรูปเข้าถังขยะ: ${e.message}")
+                message("ระบบไม่อนุญาตให้ย้ายเข้าถังขยะ: ${e.message}")
             }
             return
         }
@@ -240,13 +422,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // Android 8-10: copy into the app trash, then delete the originals
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val st = trash.stage(images)
+                val st = trash.stage(media)
                 if (st.staged.isEmpty()) {
                     message("ย้ายเข้าถังขยะไม่สำเร็จ (พื้นที่เก็บข้อมูลไม่พอหรืออ่านไฟล์ไม่ได้)")
                     clearPending()
                     return@launch
                 }
-                if (st.failed.isNotEmpty()) message("ข้าม ${st.failed.size} รูปที่คัดลอกไม่สำเร็จ (ไม่ถูกลบ)")
+                if (st.failed.isNotEmpty()) message("ข้าม ${st.failed.size} รายการที่คัดลอกไม่สำเร็จ (ไม่ถูกลบ)")
                 pendingBatchId = st.batchId
                 pendingImages = st.staged
                 pendingAction = PendingAction.DELETE_ORIGINALS
@@ -258,6 +440,74 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
+
+    private fun moveFiles(files: List<MediaImage>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val res = fileTrash.moveToTrash(files)
+                if (res.failed.isNotEmpty()) message("ย้ายไม่สำเร็จ ${res.failed.size} ไฟล์ (ไฟล์เดิมยังอยู่)")
+                if (res.moved.isNotEmpty()) {
+                    val ids = res.moved.map { it.id }.toSet()
+                    repo.removeImages(ids)
+                    _selected.value = _selected.value - ids
+                    _lastBatch.value = LastBatch(
+                        batchId = res.batchId,
+                        count = res.moved.size,
+                        bytes = res.moved.sumOf { it.sizeBytes },
+                        kind = BatchKind.FILE,
+                        files = res.moved.size,
+                        spaceBefore = pendingSpaceBefore,
+                        spaceAfter = StorageInfo.read(app),
+                    )
+                    refreshTrashInternal()
+                    send(UiEvent.GoDone)
+                }
+            } catch (e: Throwable) {
+                message("เกิดข้อผิดพลาด: ${e.message}")
+            } finally {
+                clearPending()
+            }
+        }
+    }
+
+    /** Empty folders: deleted for good after the user confirmed the dialog (no trash for folders). */
+    fun deleteSelectedFolders() {
+        if (_busy.value) return
+        val folders = pickedItems(null).filter { it.category == Category.FOLDER }
+        if (folders.isEmpty()) return
+        _busy.value = true
+        val before = StorageInfo.read(app)
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val (n, failed) = FolderCleaner.delete(folders)
+                val failedIds = failed.map { it.id }.toSet()
+                val done = folders.filter { it.id !in failedIds }
+                if (failed.isNotEmpty()) message("ลบไม่ได้ ${failed.size} โฟลเดอร์ (มีไฟล์ใหม่หรือไม่มีสิทธิ์)")
+                if (done.isNotEmpty()) {
+                    val ids = done.map { it.id }.toSet()
+                    repo.removeImages(ids)
+                    _selected.value = _selected.value - ids
+                    _lastBatch.value = LastBatch(
+                        batchId = 0L,
+                        count = n,
+                        bytes = done.sumOf { it.sizeBytes },
+                        kind = BatchKind.FOLDER,
+                        folders = n,
+                        spaceBefore = before,
+                        spaceAfter = StorageInfo.read(app),
+                    )
+                    send(UiEvent.GoDone)
+                }
+            } catch (e: Throwable) {
+                message("เกิดข้อผิดพลาด: ${e.message}")
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    private fun countsOf(items: List<MediaImage>) =
+        items.count { it.category == Category.IMAGE } to items.count { it.category == Category.VIDEO }
 
     /** Result of any system confirmation dialog launched through [UiEvent.LaunchSystem]. */
     fun onSystemResult(confirmed: Boolean) {
@@ -275,17 +525,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             val ids = images.map { it.id }.toSet()
                             repo.removeImages(ids)
                             _selected.value = _selected.value - ids
+                            val (ni, nv) = countsOf(images)
                             _lastBatch.value = LastBatch(
                                 batchId = 0L,
                                 count = images.size,
                                 bytes = images.sumOf { it.sizeBytes },
                                 system = true,
                                 uris = images.map { it.uri },
+                                images = ni,
+                                videos = nv,
+                                spaceBefore = pendingSpaceBefore,
+                                spaceAfter = StorageInfo.read(app),
                             )
                             refreshTrashInternal()
                             send(UiEvent.GoDone)
                         } else {
-                            message("ยกเลิกแล้ว ไม่มีรูปถูกลบ")
+                            message("ยกเลิกแล้ว ไม่มีรายการถูกลบ")
                         }
                     }
                     PendingAction.UNDO_SYSTEM -> {
@@ -298,13 +553,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     PendingAction.RESTORE_SYSTEM -> {
                         if (confirmed) {
                             refreshTrashInternal()
-                            message("กู้คืนแล้ว ${pendingTrashIds.size} รูป")
+                            message("กู้คืนแล้ว ${pendingTrashIds.size} รายการ")
                         }
                     }
                     PendingAction.PURGE_SYSTEM -> {
                         if (confirmed) {
                             refreshTrashInternal()
-                            message("ลบถาวร ${pendingTrashIds.size} รูป")
+                            message("ลบถาวร ${pendingTrashIds.size} รายการ")
                         }
                     }
                     PendingAction.DELETE_ORIGINALS -> Unit // not used with a dialog
@@ -326,10 +581,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val ids = images.map { it.id }.toSet()
                 repo.removeImages(ids)
                 _selected.value = _selected.value - ids
-                _lastBatch.value = LastBatch(batch, images.size, images.sumOf { it.sizeBytes })
+                val (ni, nv) = countsOf(images)
+                _lastBatch.value = LastBatch(
+                    batchId = batch,
+                    count = images.size,
+                    bytes = images.sumOf { it.sizeBytes },
+                    images = ni,
+                    videos = nv,
+                    spaceBefore = pendingSpaceBefore,
+                    spaceAfter = StorageInfo.read(app),
+                )
                 send(UiEvent.GoDone)
             } else {
-                message("ลบสำเร็จบางส่วน รูปที่คัดลอกไว้อยู่ในถังขยะ สแกนใหม่เพื่ออัปเดตรายการ")
+                message("ลบสำเร็จบางส่วน รายการที่คัดลอกไว้อยู่ในถังขยะ สแกนใหม่เพื่ออัปเดตรายการ")
             }
         } finally {
             clearPending()
@@ -341,14 +605,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pendingBatchId = 0L
         pendingImages = emptyList()
         pendingTrashIds = emptyList()
+        pendingSpaceBefore = null
         _busy.value = false
     }
 
     fun undoLast() {
         val b = _lastBatch.value ?: return
-        if (b.undone || _busy.value) return
+        if (!b.canUndo || _busy.value) return
         _busy.value = true
-        if (b.system) {
+        if (b.kind == BatchKind.SYSTEM) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
                 clearPending()
                 return
@@ -365,10 +630,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val n = trash.undo(b.batchId)
+                val n = if (b.kind == BatchKind.FILE) fileTrash.undo(b.batchId) else trash.undo(b.batchId)
                 _lastBatch.value = b.copy(undone = true)
                 refreshTrashInternal()
-                message("กู้คืนแล้ว $n รูป (สแกนใหม่เพื่อให้แสดงในรายการ)")
+                message("กู้คืนแล้ว $n รายการ (สแกนใหม่เพื่อให้แสดงในรายการ)")
             } catch (e: Throwable) {
                 message("กู้คืนไม่สำเร็จ: ${e.message}")
             } finally {
@@ -383,11 +648,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) { refreshTrashInternal() }
     }
 
-    /** System trash (Android 11+) plus any copies left in the app trash (Android 8-10, or MeClean 1.0). */
+    /** System trash (Android 11+), app trash copies (Android 8-10 / MeClean 1.0) and trashed documents. */
     private suspend fun refreshTrashInternal() {
         val appItems = runCatching { trash.list() }.getOrDefault(emptyList())
+        val fileItems = runCatching { fileTrash.list() }.getOrDefault(emptyList())
         val systemItems = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) SystemTrash.list(app) else emptyList()
-        val items = systemItems + appItems
+        val items = systemItems + appItems + fileItems
         _trashItems.value = items
         val valid = items.map { it.id }.toHashSet()
         _trashSelected.value = _trashSelected.value.filter { it in valid }.toSet()
@@ -402,33 +668,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _trashSelected.value = if (_trashSelected.value.size == all.size) emptySet() else all
     }
 
-    private fun selectedTrash(): Pair<List<TrashItem>, List<TrashItem>> {
-        val sel = _trashSelected.value
-        val picked = _trashItems.value.filter { it.id in sel }
-        return picked.partition { it.isSystem }
-    }
-
     fun restoreSelectedTrash() = actOnSelectedTrash(restore = true)
 
     fun deleteSelectedTrashForever() = actOnSelectedTrash(restore = false)
 
     /**
-     * App-trash items are handled directly; system-trash items need one system dialog.
-     * App items are processed first, then the dialog (if any) is shown.
+     * App-trash and document items are handled directly; system-trash items need one system
+     * dialog, shown after the direct ones are done.
      */
     private fun actOnSelectedTrash(restore: Boolean) {
         if (_busy.value) return
-        val (systemItems, appItems) = selectedTrash()
-        if (systemItems.isEmpty() && appItems.isEmpty()) return
+        val sel = _trashSelected.value
+        val picked = _trashItems.value.filter { it.id in sel }
+        val systemItems = picked.filter { it.isSystem }
+        val fileItems = picked.filter { !it.isSystem && fileTrash.owns(it.id) }
+        val appItems = picked.filter { !it.isSystem && !fileTrash.owns(it.id) }
+        if (picked.isEmpty()) return
         _busy.value = true
         viewModelScope.launch(Dispatchers.IO) {
             var handedToDialog = false
             try {
+                var n = 0
                 if (appItems.isNotEmpty()) {
                     val ids = appItems.map { it.id }
-                    val n = if (restore) trash.restore(ids) else trash.deletePermanently(ids)
+                    n += if (restore) trash.restore(ids) else trash.deletePermanently(ids)
+                }
+                if (fileItems.isNotEmpty()) {
+                    val ids = fileItems.map { it.id }
+                    n += if (restore) fileTrash.restore(ids) else fileTrash.deletePermanently(ids)
+                }
+                if (appItems.isNotEmpty() || fileItems.isNotEmpty()) {
                     refreshTrashInternal()
-                    if (systemItems.isEmpty()) message(if (restore) "กู้คืนแล้ว $n รูป" else "ลบถาวร $n รูป")
+                    if (systemItems.isEmpty()) message(if (restore) "กู้คืนแล้ว $n รายการ" else "ลบถาวร $n รายการ")
                 }
                 if (systemItems.isNotEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     val uris = systemItems.mapNotNull { it.contentUri }.map { Uri.parse(it) }
@@ -449,8 +720,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---------- settings ----------
 
-    fun updateSettings(transform: (UiSettings) -> UiSettings) = app.settings.update(transform)
+    fun updateSettings(transform: (UiSettings) -> UiSettings) {
+        val before = settings.value
+        app.settings.update(transform)
+        val after = settings.value
+        if (before.reminderEnabled != after.reminderEnabled ||
+            before.reminderDay != after.reminderDay ||
+            before.reminderHour != after.reminderHour
+        ) {
+            Reminder.apply(app)
+        }
+    }
 
     fun lastScanMs(): Long = app.settings.lastScanMs
     fun lastScanImages(): Int = app.settings.lastScanImages
+
+    private val _memory = MutableStateFlow(0 to 0L)
+    /** (groups marked "not a duplicate", bytes of the saved result) for the settings screen. */
+    val memory: StateFlow<Pair<Int, Long>> = _memory.asStateFlow()
+
+    fun refreshMemory() {
+        viewModelScope.launch(Dispatchers.IO) { _memory.value = repo.ignoredCount() to repo.savedBytes() }
+    }
+
+    fun clearIgnored() {
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.clearIgnored()
+            _memory.value = repo.ignoredCount() to repo.savedBytes()
+            message("ล้างรายการ \"ไม่ใช่ภาพซ้ำ\" แล้ว สแกนใหม่เพื่อให้กลับมาแสดง")
+        }
+    }
+
+    fun clearSavedResult() {
+        if (repo.isRunning) return
+        repo.clearSaved()
+        _selected.value = emptySet()
+        viewModelScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(300)
+            _memory.value = repo.ignoredCount() to repo.savedBytes()
+        }
+        message("ล้างผลสแกนที่บันทึกไว้แล้ว")
+    }
 }
