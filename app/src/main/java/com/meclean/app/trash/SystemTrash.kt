@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import androidx.annotation.RequiresApi
+import com.meclean.app.model.Category
 
 /**
  * Android 11+ (API 30) system trash. Nothing is copied, so moving to trash needs no extra free
@@ -30,10 +31,24 @@ object SystemTrash {
     fun deleteRequest(context: Context, uris: List<Uri>): IntentSender =
         MediaStore.createDeleteRequest(context.contentResolver, uris).intentSender
 
-    /** Images currently in the system trash (from any app), newest first. Never throws. */
+    /** Images and videos currently in the system trash (from any app), newest first. Never throws. */
     fun list(context: Context): List<TrashItem> {
         val out = ArrayList<TrashItem>()
-        val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        queryTrashed(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, Category.IMAGE, "image/*", out)
+        queryTrashed(context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, Category.VIDEO, "video/*", out)
+        // MediaStore ids are unique across collections, so -id never collides.
+        out.sortByDescending { it.expiresAtMs }
+        return out
+    }
+
+    /** Appends the trashed rows of [collection] to [out]. Never throws. */
+    private fun queryTrashed(
+        context: Context,
+        collection: Uri,
+        category: Category,
+        defaultMime: String,
+        out: MutableList<TrashItem>,
+    ) {
         val projection = arrayOf(
             MediaStore.MediaColumns._ID,
             MediaStore.MediaColumns.DISPLAY_NAME,
@@ -65,13 +80,14 @@ object SystemTrash {
                             batchId = 0L,
                             displayName = c.getString(iName) ?: "",
                             relativePath = c.getString(iPath),
-                            mime = c.getString(iMime) ?: "image/*",
+                            mime = c.getString(iMime) ?: defaultMime,
                             sizeBytes = if (c.isNull(iSize)) 0L else c.getLong(iSize),
                             trashedAtMs = 0L,
                             dateTakenMs = if (c.isNull(iTaken)) 0L else c.getLong(iTaken),
                             filePath = "",
                             contentUri = ContentUris.withAppendedId(collection, id).toString(),
                             expiresAtMs = expiresMs,
+                            category = category,
                         )
                     )
                 }
@@ -79,6 +95,5 @@ object SystemTrash {
         } catch (e: Exception) {
             // permission revoked or provider error: show nothing rather than crash
         }
-        return out
     }
 }

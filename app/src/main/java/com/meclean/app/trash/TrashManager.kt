@@ -11,6 +11,7 @@ import android.provider.BaseColumns
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import androidx.annotation.RequiresApi
+import com.meclean.app.model.Category
 import com.meclean.app.model.MediaImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -85,6 +86,7 @@ class TrashManager(private val context: Context) : TrashStore {
                 trashedAtMs = row.trashedAtMs,
                 dateTakenMs = row.dateTakenMs,
                 filePath = fileOf(row).absolutePath,
+                category = if (isVideo(row)) Category.VIDEO else Category.IMAGE,
             )
         }
     }
@@ -341,13 +343,15 @@ class TrashManager(private val context: Context) : TrashStore {
         val values = ContentValues()
         values.put(MediaStore.MediaColumns.DISPLAY_NAME, restoreDisplayName(row))
         values.put(MediaStore.MediaColumns.MIME_TYPE, restoreMime(row))
-        values.put(MediaStore.MediaColumns.RELATIVE_PATH, restoreRelativePath(row.relativePath))
+        val video = isVideo(row)
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH, restoreRelativePath(row.relativePath, video))
         if (row.dateTakenMs > 0L) values.put(MediaStore.MediaColumns.DATE_TAKEN, row.dateTakenMs)
         values.put(MediaStore.MediaColumns.IS_PENDING, 1)
 
         var inserted: Uri? = null
         try {
-            val target: Uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            val collection = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            val target: Uri = resolver.insert(collection, values)
                 ?: return false
             inserted = target
             val out = resolver.openOutputStream(target) ?: throw IOException("no output stream")
@@ -385,7 +389,8 @@ class TrashManager(private val context: Context) : TrashStore {
     private suspend fun restoreLegacy(row: TrashItemRow, src: File, expected: Long): Boolean {
         var target: File? = null
         try {
-            val base = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+            val publicDir = if (isVideo(row)) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES
+            val base = Environment.getExternalStoragePublicDirectory(publicDir)
             val dir = File(base, RESTORE_FOLDER)
             if (!dir.isDirectory && !dir.mkdirs()) return false
             if (dir.usableSpace < expected + MIN_FREE_BYTES) return false
@@ -556,24 +561,30 @@ class TrashManager(private val context: Context) : TrashStore {
     private fun restoreDisplayName(row: TrashItemRow): String {
         val name = row.displayName.trim()
         if (name.isNotEmpty()) return name
-        val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(restoreMime(row)) ?: "jpg"
+        val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(restoreMime(row))
+            ?: if (isVideo(row)) "mp4" else "jpg"
         return "restored_" + row.id + "." + ext
     }
 
     private fun restoreMime(row: TrashItemRow): String {
         val m = row.mime.trim().lowercase(Locale.ROOT)
-        if (m.startsWith("image/")) return m
+        if (m.startsWith("image/") || m.startsWith("video/")) return m
         val ext = row.displayName.substringAfterLast('.', "").lowercase(Locale.ROOT)
         val guessed = if (ext.isNotEmpty()) MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) else null
-        return if (guessed != null && guessed.startsWith("image/")) guessed else "image/jpeg"
+        return if (guessed != null && (guessed.startsWith("image/") || guessed.startsWith("video/"))) guessed else "image/jpeg"
     }
 
-    private fun restoreRelativePath(original: String?): String {
+    /** Videos are restored into the video collection / Movies folder, everything else as images. */
+    private fun isVideo(row: TrashItemRow): Boolean = restoreMime(row).startsWith("video/")
+
+    private fun restoreRelativePath(original: String?, video: Boolean = false): String {
         val r = original?.trim()?.trimStart('/').orEmpty()
-        if (r.startsWith("Pictures/") || r.startsWith("DCIM/")) {
+        val allowed = r.startsWith("Pictures/") || r.startsWith("DCIM/") || (video && r.startsWith("Movies/"))
+        if (allowed) {
             return if (r.endsWith("/")) r else "$r/"
         }
-        return Environment.DIRECTORY_PICTURES + "/" + RESTORE_FOLDER + "/"
+        val top = if (video) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES
+        return top + "/" + RESTORE_FOLDER + "/"
     }
 
     private fun uniqueFile(dir: File, name: String): File {
