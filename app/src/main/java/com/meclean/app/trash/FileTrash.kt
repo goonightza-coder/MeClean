@@ -1,0 +1,578 @@
+package com.meclean.app.trash
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import android.media.MediaScannerConnection
+import com.meclean.app.model.Category
+import com.meclean.app.model.MediaImage
+import com.meclean.app.scan.StorageWalker
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+
+/** Ids of [FileTrash] items in [TrashItem.id] are -(FILE_TRASH_ID_BASE + rowid). */
+const val FILE_TRASH_ID_BASE: Long = 1L shl 50
+
+/** Result of [FileTrash.moveToTrash]. [batchId] is -1 when nothing was moved. */
+data class FileTrashResult(val batchId: Long, val moved: List<MediaImage>, val failed: List<MediaImage>)
+
+/**
+ * Trash for documents (category FILE) on shared storage.
+ *
+ * Files are moved with File.renameTo into "<storage root>/.MeCleanTrash" (same volume: instant,
+ * no extra space; the folder holds a ".nomedia" file). If renameTo fails the file is copied,
+ * the copy's size verified and the original deleted; if that delete fails the copy is removed
+ * and the item reported as failed. An index row (SQLite "meclean_file_trash.db") is written
+ * before each move, so a trashed file always has its original path recorded.
+ *
+ * All suspend functions run on Dispatchers.IO under one Mutex and never throw.
+ */
+class FileTrash(context: Context) {
+
+    private val appContext: Context = context.applicationContext
+    private val db = Db(appContext)
+    private val mutex = Mutex()
+
+    // =====================================================================================
+    // public API
+    // =====================================================================================
+
+    suspend fun moveToTrash(items: List<MediaImage>): FileTrashResult = withContext(Dispatchers.IO) {
+        mutex.withLock { moveBlocking(items) }
+    }
+
+    /** Restores a whole batch. Returns the number of files restored. */
+    suspend fun undo(batchId: Long): Int = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            try {
+                val n = restoreRows(db.itemsForBatch(batchId))
+                db.deleteEmptyBatches()
+                n
+            } catch (e: Exception) {
+                0
+            }
+        }
+    }
+
+    suspend fun list(): List<TrashItem> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            try {
+                listBlocking()
+            } catch (e: Exception) {
+                emptyList()
+            }
+        }
+    }
+
+    /** [ids] as returned by [list]; ids not owned by this trash are ignored. */
+    suspend fun restore(ids: List<Long>): Int = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            try {
+                val n = restoreRows(db.itemsByIds(toRowIds(ids)))
+                db.deleteEmptyBatches()
+                n
+            } catch (e: Exception) {
+                0
+            }
+        }
+    }
+
+    suspend fun deletePermanently(ids: List<Long>): Int = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            try {
+                val n = deleteRows(db.itemsByIds(toRowIds(ids)))
+                db.deleteEmptyBatches()
+                n
+            } catch (e: Exception) {
+                0
+            }
+        }
+    }
+
+    /** Deletes items trashed more than [keepDays] days ago. Returns the number of files deleted. */
+    suspend fun purgeExpired(keepDays: Int = 30): Int = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            try {
+                val cutoff = System.currentTimeMillis() - keepDays.coerceAtLeast(0).toLong() * DAY_MS
+                val dir = trashDir()
+                val all = db.allItems()
+                val expired = ArrayList<Row>()
+                for (r in all) {
+                    if (dir == null) break
+                    if (r.trashedAtMs < cutoff) {
+                        expired.add(r)
+                    } else if (!File(dir, r.trashedName).exists()) {
+                        db.deleteItem(r.id) // file vanished: drop the stale row
+                    }
+                }
+                val n = deleteRows(expired)
+                db.deleteEmptyBatches()
+                n
+            } catch (e: Exception) {
+                0
+            }
+        }
+    }
+
+    /** True for ids produced by [list]. */
+    fun owns(id: Long): Boolean {
+        if (id >= 0L || id == Long.MIN_VALUE) return false
+        val v = -id
+        return v > FILE_TRASH_ID_BASE && v < (FILE_TRASH_ID_BASE shl 1)
+    }
+
+    // =====================================================================================
+    // implementation (blocking, called under the mutex on IO)
+    // =====================================================================================
+
+    private fun toItemId(rowId: Long): Long = -(FILE_TRASH_ID_BASE + rowId)
+
+    private fun toRowIds(ids: List<Long>): List<Long> {
+        val out = ArrayList<Long>(ids.size)
+        for (id in ids) if (owns(id)) out.add(-id - FILE_TRASH_ID_BASE)
+        return out
+    }
+
+    private fun trashDir(): File? {
+        val root = StorageWalker.root() ?: return null
+        return File(root, StorageWalker.TRASH_DIR_NAME)
+    }
+
+    /** Creates the trash dir and its .nomedia file. Null if impossible. */
+    private fun ensureTrashDir(): File? {
+        return try {
+            val dir = trashDir() ?: return null
+            if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) return null
+            val noMedia = File(dir, ".nomedia")
+            if (!noMedia.exists()) {
+                try {
+                    noMedia.createNewFile()
+                } catch (e: Exception) {
+                    // not fatal
+                }
+            }
+            dir
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun moveBlocking(items: List<MediaImage>): FileTrashResult {
+        val moved = ArrayList<MediaImage>()
+        val failed = ArrayList<MediaImage>()
+        if (items.isEmpty()) return FileTrashResult(-1L, moved, failed)
+        val dir = ensureTrashDir()
+        val now = System.currentTimeMillis()
+        val batchId = if (dir == null) -1L else try {
+            db.insertBatch(now)
+        } catch (e: Exception) {
+            -1L
+        }
+        if (dir == null || batchId <= 0L) {
+            failed.addAll(items)
+            return FileTrashResult(-1L, moved, failed)
+        }
+        val scanPaths = ArrayList<String>()
+        for ((idx, item) in items.withIndex()) {
+            val ok = try {
+                moveOne(item, dir, batchId, idx, now, scanPaths)
+            } catch (e: Exception) {
+                false
+            }
+            if (ok) moved.add(item) else failed.add(item)
+        }
+        if (moved.isEmpty()) {
+            try {
+                db.deleteBatch(batchId)
+            } catch (e: Exception) {
+                // ignore
+            }
+        }
+        notifyScanner(scanPaths)
+        return FileTrashResult(if (moved.isEmpty()) -1L else batchId, moved, failed)
+    }
+
+    private fun moveOne(
+        item: MediaImage,
+        dir: File,
+        batchId: Long,
+        idx: Int,
+        now: Long,
+        scanPaths: ArrayList<String>,
+    ): Boolean {
+        val path = item.path ?: item.uri
+        if (path.isEmpty() || path.startsWith("content:")) return false
+        val src = File(path)
+        if (!src.isFile) return false
+        val srcCanon = StorageWalker.canonical(src) ?: return false
+        val dirCanon = StorageWalker.canonical(dir) ?: return false
+        if (srcCanon.startsWith("$dirCanon/")) return false // already in the trash
+        val size = src.length()
+        val trashedName = uniqueTrashName(dir, batchId, idx, src.name)
+        val display = item.displayName.ifEmpty { src.name }
+        val mime = item.mime.ifEmpty { StorageWalker.mimeFor(StorageWalker.extensionOf(src.name)) }
+        val rowId = db.insertItem(batchId, src.absolutePath, trashedName, size, display, mime, now)
+        if (rowId <= 0L) return false
+        val dst = File(dir, trashedName)
+        if (!moveFile(src, dst)) {
+            try {
+                db.deleteItem(rowId)
+            } catch (e: Exception) {
+                // ignore
+            }
+            return false
+        }
+        scanPaths.add(src.absolutePath)
+        return true
+    }
+
+    private fun listBlocking(): List<TrashItem> {
+        val dir = trashDir() ?: return emptyList()
+        val rootPath = StorageWalker.root()?.absolutePath ?: ""
+        val out = ArrayList<TrashItem>()
+        for (r in db.allItems()) {
+            val f = File(dir, r.trashedName)
+            if (!f.exists()) continue
+            val parent = File(r.originalPath).parent ?: ""
+            out.add(
+                TrashItem(
+                    id = toItemId(r.id),
+                    batchId = r.batchId,
+                    displayName = r.displayName,
+                    relativePath = if (rootPath.isEmpty()) parent else StorageWalker.relativeDir(rootPath, parent),
+                    mime = r.mime,
+                    sizeBytes = r.sizeBytes,
+                    trashedAtMs = r.trashedAtMs,
+                    dateTakenMs = 0L,
+                    filePath = f.absolutePath,
+                    contentUri = null,
+                    expiresAtMs = 0L,
+                    category = Category.FILE,
+                )
+            )
+        }
+        out.sortByDescending { it.trashedAtMs }
+        return out
+    }
+
+    private fun restoreRows(rows: List<Row>): Int {
+        val dir = trashDir() ?: return 0
+        var n = 0
+        val scanPaths = ArrayList<String>()
+        for (r in rows) {
+            val ok = try {
+                restoreOne(r, dir, scanPaths)
+            } catch (e: Exception) {
+                false
+            }
+            if (ok) n++
+        }
+        notifyScanner(scanPaths)
+        return n
+    }
+
+    private fun restoreOne(r: Row, dir: File, scanPaths: ArrayList<String>): Boolean {
+        val src = File(dir, r.trashedName)
+        if (!src.exists()) {
+            db.deleteItem(r.id) // nothing left to restore
+            return false
+        }
+        val original = File(r.originalPath)
+        val parent = original.parentFile ?: return false
+        if (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) return false
+        val target: File
+        if (original.exists()) {
+            target = restoredName(original) ?: return false
+        } else {
+            target = original
+        }
+        if (!moveFile(src, target)) return false
+        db.deleteItem(r.id)
+        scanPaths.add(target.absolutePath)
+        return true
+    }
+
+    /** "name (restored).ext", then "name (restored 2).ext", ... Null if all are taken. */
+    private fun restoredName(original: File): File? {
+        val parent = original.parentFile ?: return null
+        val name = original.name
+        val dot = name.lastIndexOf('.')
+        val base = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        for (k in 1..999) {
+            val suffix = if (k == 1) " (restored)" else " (restored $k)"
+            val f = File(parent, base + suffix + ext)
+            if (!f.exists()) return f
+        }
+        return null
+    }
+
+    private fun deleteRows(rows: List<Row>): Int {
+        val dir = trashDir() ?: return 0
+        var n = 0
+        for (r in rows) {
+            try {
+                val f = File(dir, r.trashedName)
+                if (!f.exists() || f.delete() || !f.exists()) {
+                    db.deleteItem(r.id)
+                    n++
+                }
+            } catch (e: Exception) {
+                // keep the row; try again later
+            }
+        }
+        return n
+    }
+
+    /** Rename, else copy + verify size + delete source. Never leaves two copies behind. */
+    private fun moveFile(src: File, dst: File): Boolean {
+        if (dst.exists()) return false
+        try {
+            if (src.renameTo(dst)) return true
+        } catch (e: Exception) {
+            // fall back to copy
+        }
+        val expected = src.length()
+        try {
+            FileInputStream(src).use { input ->
+                FileOutputStream(dst).use { output ->
+                    input.copyTo(output, COPY_BUFFER)
+                    output.flush()
+                    try {
+                        output.fd.sync()
+                    } catch (e: Exception) {
+                        // best effort
+                    }
+                }
+            }
+            if (dst.length() != expected || src.length() != expected) {
+                dst.delete()
+                return false
+            }
+            try {
+                dst.setLastModified(src.lastModified())
+            } catch (e: Exception) {
+                // cosmetic
+            }
+            if (!src.delete() && src.exists()) {
+                dst.delete()
+                return false
+            }
+            return true
+        } catch (e: Exception) {
+            try {
+                dst.delete()
+            } catch (e2: Exception) {
+                // ignore
+            }
+            return false
+        }
+    }
+
+    /** "b<batch>_<idx>_<original name>" (name cut to keep the file name short), unique in [dir]. */
+    private fun uniqueTrashName(dir: File, batchId: Long, idx: Int, name: String): String {
+        val safe = shortName(name.replace('/', '_'), MAX_NAME_BYTES)
+        val base = "b${batchId}_${idx}_"
+        var candidate = base + safe
+        var k = 1
+        while (File(dir, candidate).exists() && k < 10_000) {
+            candidate = "${base}${k}_$safe"
+            k++
+        }
+        return candidate
+    }
+
+    /** Cuts [name] to at most [maxBytes] UTF-8 bytes, keeping a short extension. */
+    private fun shortName(name: String, maxBytes: Int): String {
+        if (name.toByteArray(Charsets.UTF_8).size <= maxBytes) return name
+        val dot = name.lastIndexOf('.')
+        val ext = if (dot > 0 && name.length - dot <= 12) name.substring(dot) else ""
+        val base = if (ext.isEmpty()) name else name.substring(0, dot)
+        var budget = maxBytes - ext.toByteArray(Charsets.UTF_8).size
+        val sb = StringBuilder()
+        var i = 0
+        while (i < base.length) {
+            val cp = base.codePointAt(i)
+            val len = when {
+                cp < 0x80 -> 1
+                cp < 0x800 -> 2
+                cp < 0x10000 -> 3
+                else -> 4
+            }
+            if (len > budget) break
+            sb.appendCodePoint(cp)
+            budget -= len
+            i += Character.charCount(cp)
+        }
+        return sb.toString() + ext
+    }
+
+    private fun notifyScanner(paths: List<String>) {
+        if (paths.isEmpty()) return
+        try {
+            MediaScannerConnection.scanFile(appContext, paths.toTypedArray(), null, null)
+        } catch (e: Exception) {
+            // MediaStore catches up on its own
+        }
+    }
+
+    // =====================================================================================
+    // SQLite index
+    // =====================================================================================
+
+    private class Row(
+        val id: Long,
+        val batchId: Long,
+        val originalPath: String,
+        val trashedName: String,
+        val sizeBytes: Long,
+        val displayName: String,
+        val mime: String,
+        val trashedAtMs: Long,
+    )
+
+    private class Db(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
+
+        override fun onCreate(db: SQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS $T_BATCHES (" +
+                    "$B_ID INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                    "$B_CREATED INTEGER NOT NULL DEFAULT 0)"
+            )
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS $T_ITEMS (" +
+                    "$I_ID INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                    "$I_BATCH INTEGER NOT NULL, " +
+                    "$I_ORIG TEXT NOT NULL, " +
+                    "$I_TRASHED_NAME TEXT NOT NULL, " +
+                    "$I_SIZE INTEGER NOT NULL DEFAULT 0, " +
+                    "$I_NAME TEXT NOT NULL, " +
+                    "$I_MIME TEXT NOT NULL, " +
+                    "$I_TRASHED_AT INTEGER NOT NULL DEFAULT 0)"
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_file_items_batch ON $T_ITEMS($I_BATCH)")
+        }
+
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            onCreate(db)
+        }
+
+        override fun onDowngrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            onCreate(db)
+        }
+
+        fun insertBatch(createdAtMs: Long): Long {
+            val cv = ContentValues()
+            cv.put(B_CREATED, createdAtMs)
+            return writableDatabase.insert(T_BATCHES, null, cv)
+        }
+
+        fun deleteBatch(batchId: Long) {
+            val db = writableDatabase
+            db.beginTransaction()
+            try {
+                db.delete(T_ITEMS, "$I_BATCH = ?", arrayOf(batchId.toString()))
+                db.delete(T_BATCHES, "$B_ID = ?", arrayOf(batchId.toString()))
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        }
+
+        fun deleteEmptyBatches() {
+            writableDatabase.execSQL(
+                "DELETE FROM $T_BATCHES WHERE NOT EXISTS " +
+                    "(SELECT 1 FROM $T_ITEMS WHERE $T_ITEMS.$I_BATCH = $T_BATCHES.$B_ID)"
+            )
+        }
+
+        fun insertItem(
+            batchId: Long,
+            originalPath: String,
+            trashedName: String,
+            sizeBytes: Long,
+            displayName: String,
+            mime: String,
+            trashedAtMs: Long,
+        ): Long {
+            val cv = ContentValues()
+            cv.put(I_BATCH, batchId)
+            cv.put(I_ORIG, originalPath)
+            cv.put(I_TRASHED_NAME, trashedName)
+            cv.put(I_SIZE, sizeBytes)
+            cv.put(I_NAME, displayName)
+            cv.put(I_MIME, mime)
+            cv.put(I_TRASHED_AT, trashedAtMs)
+            return writableDatabase.insert(T_ITEMS, null, cv)
+        }
+
+        fun deleteItem(rowId: Long): Int =
+            writableDatabase.delete(T_ITEMS, "$I_ID = ?", arrayOf(rowId.toString()))
+
+        fun allItems(): List<Row> = query(null, null)
+
+        fun itemsForBatch(batchId: Long): List<Row> = query("$I_BATCH = ?", arrayOf(batchId.toString()))
+
+        fun itemsByIds(rowIds: List<Long>): List<Row> {
+            if (rowIds.isEmpty()) return emptyList()
+            val out = ArrayList<Row>()
+            for (chunk in rowIds.distinct().chunked(MAX_ARGS)) {
+                val placeholders = chunk.joinToString(",") { "?" }
+                val args = Array(chunk.size) { chunk[it].toString() }
+                out.addAll(query("$I_ID IN ($placeholders)", args))
+            }
+            return out
+        }
+
+        private fun query(selection: String?, args: Array<String>?): List<Row> {
+            val out = ArrayList<Row>()
+            readableDatabase.query(T_ITEMS, COLUMNS, selection, args, null, null, "$I_ID ASC").use { c ->
+                while (c.moveToNext()) out.add(read(c))
+            }
+            return out
+        }
+
+        private fun read(c: Cursor): Row = Row(
+            id = c.getLong(0),
+            batchId = c.getLong(1),
+            originalPath = c.getString(2) ?: "",
+            trashedName = c.getString(3) ?: "",
+            sizeBytes = c.getLong(4),
+            displayName = c.getString(5) ?: "",
+            mime = c.getString(6) ?: "application/octet-stream",
+            trashedAtMs = c.getLong(7),
+        )
+
+        companion object {
+            const val DB_NAME = "meclean_file_trash.db"
+            const val DB_VERSION = 1
+            const val T_BATCHES = "batches"
+            const val B_ID = "_id"
+            const val B_CREATED = "created_ms"
+            const val T_ITEMS = "items"
+            const val I_ID = "_id"
+            const val I_BATCH = "batch_id"
+            const val I_ORIG = "original_path"
+            const val I_TRASHED_NAME = "trashed_name"
+            const val I_SIZE = "size_bytes"
+            const val I_NAME = "display_name"
+            const val I_MIME = "mime"
+            const val I_TRASHED_AT = "trashed_at_ms"
+            const val MAX_ARGS = 500
+            val COLUMNS = arrayOf(I_ID, I_BATCH, I_ORIG, I_TRASHED_NAME, I_SIZE, I_NAME, I_MIME, I_TRASHED_AT)
+        }
+    }
+
+    private companion object {
+        const val DAY_MS = 86_400_000L
+        const val COPY_BUFFER = 64 * 1024
+        const val MAX_NAME_BYTES = 150
+    }
+}
