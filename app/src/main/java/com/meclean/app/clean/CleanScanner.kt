@@ -189,7 +189,7 @@ class CleanScanner(context: Context) {
             return
         }
         if (name.equals(THUMBNAILS, ignoreCase = true)) {
-            reportWholeDir(run, dir, a, "", 1, null, "ตัวอย่างภาพที่ระบบสร้างใหม่ได้")
+            reportWholeDir(run, dir, a, "", 1, null, "ตัวอย่างภาพที่ระบบสร้างใหม่ได้", checkUserFiles = false)
             return
         }
         if (name.equals(LOST_DIR, ignoreCase = true)) {
@@ -230,7 +230,7 @@ class CleanScanner(context: Context) {
                 val name = child.name
                 if (name == StorageWalker.TRASH_DIR_NAME) continue
                 if (name.equals(THUMBNAILS, ignoreCase = true)) {
-                    reportWholeDir(run, child, a, mediaRel, 3, null, "ตัวอย่างภาพที่ระบบสร้างใหม่ได้")
+                    reportWholeDir(run, child, a, mediaRel, 3, null, "ตัวอย่างภาพที่ระบบสร้างใหม่ได้", checkUserFiles = false)
                     continue
                 }
                 var orphan: Orphan? = null
@@ -310,7 +310,7 @@ class CleanScanner(context: Context) {
                     }
                     if (name.equals(THUMBNAILS, ignoreCase = true)) {
                         run.markContent(dirPath)
-                        reportWholeDir(run, child, a, f.rel, depth, owner, "ตัวอย่างภาพที่ระบบสร้างใหม่ได้")
+                        reportWholeDir(run, child, a, f.rel, depth, owner, "ตัวอย่างภาพที่ระบบสร้างใหม่ได้", checkUserFiles = false)
                         continue
                     }
                     val lower = name.lowercase(Locale.ROOT)
@@ -342,8 +342,12 @@ class CleanScanner(context: Context) {
         owner: Orphan?,
         info: String,
         regenerable: Boolean = true,
+        checkUserFiles: Boolean = true,
     ) {
-        val size = treeSize(dir, depth)
+        val (size, user) = treeScan(dir, depth)
+        // a "cache" folder holding photos / documents (e.g. a hidden vault) is never deleted for
+        // good: it still goes to the trash (30 days) like everything else
+        val hasUser = checkUserFiles && user
         if (owner != null) {
             owner.bytes += size
             val m = a.lastModifiedTime().toMillis()
@@ -362,9 +366,9 @@ class CleanScanner(context: Context) {
                 sizeBytes = size,
                 dateModifiedSec = a.lastModifiedTime().toMillis() / 1000L,
                 isDir = true,
-                info = info,
+                info = if (hasUser) "$info · มีรูป/เอกสารข้างใน เข้าถังขยะ" else info,
                 recommended = true,
-                regenerable = regenerable,
+                regenerable = regenerable && !hasUser,
             )
         )
     }
@@ -398,14 +402,14 @@ class CleanScanner(context: Context) {
                             CleanKind.TEMP, file, parentRel, size, mtimeMs,
                             info = if (old) base else "$base · อาจกำลังดาวน์โหลด",
                             recommended = old,
-                        ).copy(regenerable = old)
+                        ).copy(regenerable = old && ext in DOWNLOAD_EXTS)
                     )
                 }
                 return
             }
             ext == "log" && age > LOG_AGE_MS -> {
                 if (size > 0L && !absorbed) {
-                    run.temps.add(fileItem(CleanKind.TEMP, file, parentRel, size, mtimeMs, "ไฟล์บันทึก (log)", true).copy(regenerable = true))
+                    run.temps.add(fileItem(CleanKind.TEMP, file, parentRel, size, mtimeMs, "ไฟล์บันทึก (log)", true))
                 }
                 return
             }
@@ -446,7 +450,11 @@ class CleanScanner(context: Context) {
     }
 
     /** Total size of regular files under [dir] (same walk rules, symlinks never followed). */
-    private suspend fun treeSize(dir: File, depth: Int): Long {
+    private suspend fun treeSize(dir: File, depth: Int): Long = treeScan(dir, depth).first
+
+    /** (size, holds personal files: photos / videos / documents / archives ...). */
+    private suspend fun treeScan(dir: File, depth: Int): Pair<Long, Boolean> {
+        var user = false
         var total = 0L
         var n = 0
         val stack = ArrayList<Pair<File, Int>>()
@@ -461,6 +469,10 @@ class CleanScanner(context: Context) {
                 if (a.isSymbolicLink) continue
                 if (a.isRegularFile) {
                     total += a.size()
+                    if (!user) {
+                        val e = StorageWalker.extensionOf(child.name)
+                        if (e in USER_EXTS || e.startsWith("crypt")) user = true
+                    }
                 } else if (a.isDirectory) {
                     if (child.name == StorageWalker.TRASH_DIR_NAME) continue
                     if (dd + 1 > StorageWalker.MAX_DEPTH) continue
@@ -468,7 +480,7 @@ class CleanScanner(context: Context) {
                 }
             }
         }
-        return total
+        return total to user
     }
 
     // =====================================================================================
@@ -683,10 +695,18 @@ class CleanScanner(context: Context) {
         val emptyItems = ArrayList<CleanItem>()
         // a folder is listed when its whole subtree is empty, it is old enough and not inside a
         // pre-ticked leftover folder; then its empty sub-folders are not listed again
+        // folders above an empty folder touched within a day must wait too
+        val youngAbove = HashSet<String>()
+        for ((path, c) in run.emptyCands) {
+            if (run.nowMs - c.mtimeMs >= DAY_MS) continue
+            var p = path.substringBeforeLast('/', "")
+            while (p.length > run.rootPath.length && youngAbove.add(p)) p = p.substringBeforeLast('/', "")
+        }
         fun eligible(path: String): Boolean {
             val c = run.emptyCands[path] ?: return false
             if (path in run.hasContent) return false
             if (run.nowMs - c.mtimeMs < DAY_MS) return false
+            if (path in youngAbove) return false
             if (takenDirs.any { path.startsWith(it) }) return false
             return true
         }
@@ -956,7 +976,7 @@ object CleanTools {
      * Deletes a regenerable cleaning item for good (cache / temp / log / empty folder). Only paths
      * strictly under the storage root, reached without symlinks, never a protected folder or the
      * trash. An "empty" folder that got files since the scan is left alone. Returns the bytes
-     * freed, or -1 when nothing was deleted.
+     * freed (the path may still exist after a partial delete), or -1 when it was refused.
      */
     fun deleteRegenerable(item: CleanItem): Long {
         try {
@@ -976,8 +996,8 @@ object CleanTools {
             if (item.isDir && !segs[0].equals("Android", ignoreCase = true) && StorageWalker.isProtectedFolder(rel)) return -1L
             if (item.kind == CleanKind.EMPTY && hasAnyFile(f)) return -1L
             if (!item.isDir && !f.isFile) return -1L
-            val freed = deleteTree(f)
-            return if (f.exists()) (if (freed > 0L) freed else -1L) else freed
+            // partial deletes return what was freed; the caller sees the path still exists
+            return deleteTree(f)
         } catch (e: Exception) {
             return -1L
         }

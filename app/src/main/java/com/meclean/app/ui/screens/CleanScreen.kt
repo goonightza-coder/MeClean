@@ -87,7 +87,7 @@ private fun CleanKind.note(): String = when (this) {
     CleanKind.ORPHAN -> "เลือกให้เฉพาะโฟลเดอร์ที่ไม่มีรูป วิดีโอ หรือเอกสาร · ตรวจกับรายชื่อแอปทั้งหมดแล้ว"
     CleanKind.UNKNOWN -> "ไม่เลือกให้ · ไม่มีอะไรเปลี่ยนมา 6 เดือน อาจเป็นข้อมูลของคุณ ตรวจก่อนลบ"
     CleanKind.APK -> "เลือกให้เฉพาะแอปที่ติดตั้งรุ่นเดียวกันหรือใหม่กว่าแล้ว"
-    CleanKind.TEMP -> "เลือกให้ · ลบถาวรทันที (สร้างใหม่ได้) ยกเว้น LOST.DIR ที่เข้าถังขยะ"
+    CleanKind.TEMP -> "เลือกให้ · แคชและดาวน์โหลดไม่ครบลบถาวร ส่วน log .tmp LOST.DIR และแคชที่มีรูป/เอกสารเข้าถังขยะ"
     CleanKind.EMPTY -> "เลือกให้ · ไม่มีไฟล์ข้างใน ลบถาวรทันที เครื่องเป็นระเบียบ"
     CleanKind.OLD -> "ไม่เลือกให้ · ดาวน์โหลดเก่ากว่า 3 เดือน และไฟล์ .bak .old"
     CleanKind.LARGE -> "ไม่เลือกให้ · 50 ไฟล์ที่ใหญ่ที่สุด ดูแล้วเลือกเอง"
@@ -493,7 +493,7 @@ fun CleanSectionScreen(vm: MainViewModel, kind: CleanKind, onTab: (String) -> Un
                 }
                 item(key = "foot") {
                     Text(
-                        if (instant) "ลบถาวร (สร้างใหม่ได้เอง) · LOST.DIR เข้าถังขยะ" else "ย้ายเข้าถังขยะ กู้คืนได้ 30 วัน",
+                        if (instant) "แคชและโฟลเดอร์ว่างลบถาวร (สร้างใหม่ได้เอง) · รายการที่เหลือเข้าถังขยะ กู้คืนได้ 30 วัน" else "ย้ายเข้าถังขยะ กู้คืนได้ 30 วัน",
                         color = p.muted, fontSize = 11.sp, textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth().padding(4.dp),
                     )
@@ -628,7 +628,10 @@ fun CleanDoneScreen(vm: MainViewModel, onTab: (String) -> Unit, onHome: () -> Un
                 Text("→", color = p.accent, fontSize = 24.sp)
                 ScoreRing(d.scoreAfter, "คะแนนความสะอาด", 146.dp)
             }
-            Text("+${formatBytes(d.deletedBytes)}", color = p.accent, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+            Text(
+                if (d.deletedBytes > 0L || d.trashedBytes <= 0L) "+${formatBytes(d.deletedBytes)}" else "${formatBytes(d.trashedBytes)} อยู่ในถังขยะ",
+                color = p.accent, fontSize = if (d.deletedBytes > 0L || d.trashedBytes <= 0L) 30.sp else 22.sp, fontWeight = FontWeight.Bold,
+            )
             Text(
                 "พื้นที่ว่าง ${formatBytes(d.spaceBefore.freeBytes)} → ${formatBytes(d.spaceAfter.freeBytes)}",
                 color = p.muted, fontSize = 13.sp,

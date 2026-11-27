@@ -12,7 +12,6 @@ object ApkProbe {
     private const val FILE = "apk_probe.txt"
     private const val PREFS = "apk_probe"
     private const val KEY_BAD = "bad"
-    private const val KEY_LAST = "last_bad"
 
     @Volatile private var bad: Set<String>? = null
 
@@ -39,12 +38,13 @@ object ApkProbe {
             val f = File(c.applicationContext.filesDir, FILE)
             if (f.isFile) {
                 val path = f.readText().trim()
-                f.delete()
                 if (path.isNotEmpty()) {
                     val set = HashSet(prefs(c).getStringSet(KEY_BAD, emptySet()) ?: emptySet())
                     set.add(path)
-                    prefs(c).edit().putStringSet(KEY_BAD, set).putString(KEY_LAST, path).apply()
+                    // written to disk before the breadcrumb goes: a second crash cannot lose it
+                    prefs(c).edit().putStringSet(KEY_BAD, set).commit()
                 }
+                f.delete()
             }
             bad = HashSet(prefs(c).getStringSet(KEY_BAD, emptySet()) ?: emptySet())
         } catch (e: Exception) {
@@ -57,10 +57,10 @@ object ApkProbe {
         return path in b
     }
 
-    /** The APK being parsed when the app died (for the crash report), or null. */
+    /** The APK being parsed when the app died (breadcrumb still there), or null. */
     fun crashedPath(c: Context): String? = try {
         val f = File(c.applicationContext.filesDir, FILE)
-        if (f.isFile) f.readText().trim().ifEmpty { null } else prefs(c).getString(KEY_LAST, null)
+        if (f.isFile) f.readText().trim().ifEmpty { null } else null
     } catch (e: Exception) {
         null
     }

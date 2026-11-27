@@ -1030,12 +1030,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 var deletedBytes = 0L
                 var failed = 0
                 val toTrash = ArrayList<CleanItem>()
+                val freedById = HashMap<Long, Long>()
                 for (item in picked) {
                     if (item.regenerable) {
                         val freed = CleanTools.deleteRegenerable(item)
-                        if (freed >= 0L) {
-                            deletedBytes += freed
+                        if (freed > 0L) deletedBytes += freed
+                        // partly deleted (something inside could not go): stays listed
+                        if (freed >= 0L && !java.io.File(item.path).exists()) {
                             doneItems.add(item)
+                            freedById[item.id] = freed
                         } else {
                             failed++
                         }
@@ -1066,7 +1069,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (failed > 0) message("ล้างไม่สำเร็จ $failed รายการ (ไฟล์เดิมยังอยู่)")
                 if (doneItems.isEmpty()) return@launch
-                if (batchId == 0L) _lastBatch.value = null // nothing to undo: deleted for good
                 // items inside a cleaned folder went with it: drop them from the list too
                 val doneIds = doneItems.map { it.id }.toSet()
                 val doneDirs = HashSet<String>()
@@ -1101,7 +1103,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     spaceBefore = before,
                     spaceAfter = after,
                     lines = doneItems.groupBy { it.kind }.toSortedMap()
-                        .map { (k, v) -> Triple(k, v.size, v.sumOf { it.sizeBytes }) },
+                        .map { (k, v) -> Triple(k, v.size, v.sumOf { freedById[it.id] ?: it.sizeBytes }) },
                     deletedBytes = deletedBytes,
                     trashedBytes = trashedBytes,
                     batchId = batchId,
@@ -1132,7 +1134,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val after = StorageInfo.read(app)
                 _storage.value = after
                 _cleanDone.value = d.copy(
-                    deletedBytes = d.deletedBytes + d.trashedBytes,
+                    deletedBytes = d.deletedBytes + (if (n > 0) d.trashedBytes else 0L),
                     trashedBytes = 0L,
                     batchId = 0L,
                     spaceAfter = after,
