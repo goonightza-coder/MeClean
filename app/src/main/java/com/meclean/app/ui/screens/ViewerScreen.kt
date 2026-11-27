@@ -132,8 +132,8 @@ fun ViewerScreen(vm: MainViewModel, groupId: Long, startIndex: Int, onBack: () -
                     val del = item.image.id in selected
                     Badge(
                         if (del) "ลบ" else if (item.recommendedKeep) "เก็บไว้ · แนะนำ" else "เก็บไว้",
-                        if (del) Color(0xFFF0ABFC) else Color(0xFF7C3AED),
-                        if (del) Color(0xFF3B0764) else Color.White,
+                        if (del) Color(0xFFFDA4AF) else Color(0xFF059669),
+                        if (del) Color(0xFF4C0519) else Color.White,
                     )
                 }
             }

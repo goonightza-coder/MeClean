@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="window_bg">#FF070418</color>
-    <color name="ic_launcher_bg">#FF1A0B4A</color>
-    <color name="window_bg_light">#FFEEF0FF</color>
+    <color name="window_bg">#FF03130C</color>
+    <color name="ic_launcher_bg">#FF0E6B45</color>
+    <color name="window_bg_light">#FFEAF8F0</color>
 
     <style name="Theme.MeClean" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/window_bg_light</item>

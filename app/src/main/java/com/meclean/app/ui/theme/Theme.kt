@@ -9,7 +9,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 
-/** Colours taken from the approved sketches (dark = purple waves, light = pastel blue/purple waves). */
+/** Colours taken from the approved sketches (dark = green waves, light = pastel green waves; matches the logo). */
 data class Palette(
     val dark: Boolean,
     val text: Color,
@@ -25,28 +25,28 @@ data class Palette(
 
 val DarkPalette = Palette(
     dark = true,
-    text = Color(0xFFF3EFFF),
-    muted = Color(0xFFC4B8F0),
-    card = Color(0x991E1046),
-    cardBorder = Color(0x4DA78BFA),
-    accent = Color(0xFFC4B5FD),
-    accentSoft = Color(0x807C3AED),
-    danger = Color(0xFFF5D0FE),
-    track = Color(0x33A78BFA),
-    ctaBrush = Brush.linearGradient(listOf(Color(0xFF7C3AED), Color(0xFFA855F7))),
+    text = Color(0xFFF0FFF7),
+    muted = Color(0xFFB6E3CC),
+    card = Color(0x99061F15),
+    cardBorder = Color(0x4D4ADE9A),
+    accent = Color(0xFF86EFAC),
+    accentSoft = Color(0x80169A5C),
+    danger = Color(0xFFFECDD3),
+    track = Color(0x3349DE9A),
+    ctaBrush = Brush.linearGradient(listOf(Color(0xFF059669), Color(0xFF22C55E))),
 )
 
 val LightPalette = Palette(
     dark = false,
-    text = Color(0xFF1E1B4B),
-    muted = Color(0xFF524D8A),
+    text = Color(0xFF052E1C),
+    muted = Color(0xFF3F6B57),
     card = Color(0xCCFFFFFF),
-    cardBorder = Color(0x387C5CE6),
-    accent = Color(0xFF5B35D5),
-    accentSoft = Color(0x265B35D5),
-    danger = Color(0xFF9D174D),
-    track = Color(0xFFCFC9F3),
-    ctaBrush = Brush.linearGradient(listOf(Color(0xFF6D4AE8), Color(0xFF8B5CF6))),
+    cardBorder = Color(0x38139A63),
+    accent = Color(0xFF0A7A4C),
+    accentSoft = Color(0x260A7A4C),
+    danger = Color(0xFF9F1239),
+    track = Color(0xFFC6E9D6),
+    ctaBrush = Brush.linearGradient(listOf(Color(0xFF059669), Color(0xFF16A34A))),
 )
 
 val LocalPalette = staticCompositionLocalOf { DarkPalette }
@@ -56,16 +56,16 @@ fun MeCleanTheme(dark: Boolean, content: @Composable () -> Unit) {
     val palette = if (dark) DarkPalette else LightPalette
     val scheme = if (dark) {
         darkColorScheme(
-            primary = Color(0xFFA78BFA),
+            primary = Color(0xFF4ADE80),
             onPrimary = Color.White,
-            surface = Color(0xFF0A0624),
+            surface = Color(0xFF03130C),
             onSurface = palette.text,
         )
     } else {
         lightColorScheme(
-            primary = Color(0xFF5B35D5),
+            primary = Color(0xFF0A7A4C),
             onPrimary = Color.White,
-            surface = Color(0xFFEEF0FF),
+            surface = Color(0xFFEAF8F0),
             onSurface = palette.text,
         )
     }

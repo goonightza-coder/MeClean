@@ -145,7 +145,7 @@ fun TrashScreen(vm: MainViewModel, onTab: (String) -> Unit) {
                             }
                             Badge(
                                 "เหลือ ${t.daysLeft(now)} วัน",
-                                Color(0xEBFFFFFF), Color(0xFF3B2FA0),
+                                Color(0xEBFFFFFF), Color(0xFF0A5C3A),
                                 Modifier.align(Alignment.BottomStart).padding(6.dp),
                             )
                             if (isSel) {
@@ -308,8 +308,8 @@ private fun ToggleRow(label: String, sub: String, checked: Boolean, enabled: Boo
                 checkedThumbColor = Color.White,
                 checkedTrackColor = p.accent,
                 uncheckedThumbColor = Color.White,
-                uncheckedTrackColor = Color(0xFFB8B3DC),
-                uncheckedBorderColor = Color(0xFFB8B3DC),
+                uncheckedTrackColor = Color(0xFFB5D6C4),
+                uncheckedBorderColor = Color(0xFFB5D6C4),
             ),
         )
     }
@@ -415,7 +415,7 @@ private fun ReminderSection(vm: MainViewModel, s: com.meclean.app.data.UiSetting
                 ) {
                     Text(
                         DAY_LABELS[day - 1],
-                        color = if (on) (if (p.dark) Color(0xFF1E1B4B) else Color.White) else p.accent,
+                        color = if (on) (if (p.dark) Color(0xFF052E1C) else Color.White) else p.accent,
                         fontSize = 13.sp,
                         fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
                     )
@@ -471,7 +471,7 @@ private fun DocumentsSection(vm: MainViewModel, s: com.meclean.app.data.UiSettin
                 val shape = RoundedCornerShape(16.dp)
                 Text(
                     t,
-                    color = if (on) (if (p.dark) Color(0xFF1E1B4B) else Color.White) else p.accent,
+                    color = if (on) (if (p.dark) Color(0xFF052E1C) else Color.White) else p.accent,
                     fontSize = 13.sp,
                     fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
                     modifier = Modifier

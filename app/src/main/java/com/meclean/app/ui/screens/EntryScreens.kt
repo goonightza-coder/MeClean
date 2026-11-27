@@ -134,7 +134,7 @@ private fun readPerms(ctx: android.content.Context): Map<Category, Boolean> = ma
     Category.FOLDER to Permissions.filesGranted(ctx),
 )
 
-private val PinkArc = Color(0xFFF472B6)
+private val PinkArc = Color(0xFFFB7185)
 
 /**
  * [onScan] gets the categories whose permission is granted. [onRequestPermission] opens the
@@ -317,7 +317,7 @@ private fun CategoryCard(cat: Category, subtitle: String, ticked: Boolean, modif
         }
         if (ticked) {
             Box(Modifier.size(22.dp).clip(CircleShape).background(p.accent), contentAlignment = Alignment.Center) {
-                Icon(Icons.Rounded.Check, contentDescription = "เลือกอยู่", tint = if (p.dark) Color(0xFF1E1B4B) else Color.White, modifier = Modifier.size(14.dp))
+                Icon(Icons.Rounded.Check, contentDescription = "เลือกอยู่", tint = if (p.dark) Color(0xFF052E1C) else Color.White, modifier = Modifier.size(14.dp))
             }
         } else {
             Box(Modifier.size(20.dp).clip(CircleShape).border(BorderStroke(1.5.dp, p.muted), CircleShape))

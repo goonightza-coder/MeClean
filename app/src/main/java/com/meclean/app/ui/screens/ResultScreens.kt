@@ -83,8 +83,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val PinkBadgeBg = Color(0xFFF0ABFC)
-private val PinkBadgeFg = Color(0xFF3B0764)
+private val PinkBadgeBg = Color(0xFFFDA4AF)
+private val PinkBadgeFg = Color(0xFF4C0519)
 
 private fun unitOf(c: Category): String = when (c) {
     Category.IMAGE -> "รูป"
@@ -286,7 +286,7 @@ fun GroupsScreen(
 private fun CategoryTabBar(current: Category, counts: Map<Category, Int>, onSelect: (Category) -> Unit) {
     val p = LocalPalette.current
     val shape = RoundedCornerShape(16.dp)
-    val selFg = if (p.dark) Color(0xFF1E1B4B) else Color.White
+    val selFg = if (p.dark) Color(0xFF052E1C) else Color.White
     Row(
         Modifier
             .fillMaxWidth()
@@ -331,7 +331,7 @@ private fun FilterChipItem(text: String, selected: Boolean, onClick: () -> Unit)
     val shape = RoundedCornerShape(20.dp)
     Text(
         text,
-        color = if (selected) (if (p.dark) Color(0xFF1E1B4B) else Color.White) else p.accent,
+        color = if (selected) (if (p.dark) Color(0xFF052E1C) else Color.White) else p.accent,
         fontSize = 14.sp,
         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
         maxLines = 1,
@@ -383,7 +383,7 @@ private fun MediaGroupCard(
                             Badge(formatDuration(item.image.durationMs), Color(0xCC000000), Color.White, Modifier.align(Alignment.BottomEnd).padding(6.dp))
                         }
                         if (item.recommendedKeep) {
-                            Badge("เก็บไว้", p.accent, if (p.dark) Color(0xFF1E1B4B) else Color.White, Modifier.align(Alignment.BottomStart).padding(6.dp))
+                            Badge("เก็บไว้", p.accent, if (p.dark) Color(0xFF052E1C) else Color.White, Modifier.align(Alignment.BottomStart).padding(6.dp))
                         }
                         if (isSel) {
                             Badge("ลบ", PinkBadgeBg, PinkBadgeFg, Modifier.align(Alignment.TopEnd).padding(6.dp))
@@ -459,7 +459,7 @@ private fun FileGroupCard(g: DuplicateGroup, selected: Set<Long>, onToggle: (Lon
                     contentAlignment = Alignment.Center,
                 ) {
                     if (isSel) Badge("ลบ", PinkBadgeBg, PinkBadgeFg)
-                    else Badge("เก็บไว้", p.accent, if (p.dark) Color(0xFF1E1B4B) else Color.White)
+                    else Badge("เก็บไว้", p.accent, if (p.dark) Color(0xFF052E1C) else Color.White)
                 }
             }
         }
@@ -495,7 +495,7 @@ private fun FolderRow(gi: GroupItem, selected: Set<Long>, onToggle: (Long) -> Un
                     .border(BorderStroke(1.5.dp, if (isSel) p.accent else p.muted), RoundedCornerShape(7.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                if (isSel) Icon(Icons.Rounded.Check, contentDescription = null, tint = if (p.dark) Color(0xFF1E1B4B) else Color.White, modifier = Modifier.size(16.dp))
+                if (isSel) Icon(Icons.Rounded.Check, contentDescription = null, tint = if (p.dark) Color(0xFF052E1C) else Color.White, modifier = Modifier.size(16.dp))
             }
             Icon(Icons.Rounded.Folder, contentDescription = null, tint = p.accent, modifier = Modifier.size(24.dp))
             Column(Modifier.weight(1f)) {
@@ -672,7 +672,7 @@ private fun ReviewTile(item: GroupItem, willDelete: Boolean, onOpen: () -> Unit,
             } else {
                 Badge(
                     if (item.recommendedKeep) "เก็บไว้ · แนะนำ" else "เก็บไว้",
-                    Color(0xFF7C3AED), Color.White, Modifier.align(Alignment.TopStart).padding(10.dp),
+                    Color(0xFF059669), Color.White, Modifier.align(Alignment.TopStart).padding(10.dp),
                 )
             }
         }
