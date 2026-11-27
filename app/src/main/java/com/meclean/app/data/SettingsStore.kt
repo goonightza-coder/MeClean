@@ -86,4 +86,21 @@ class SettingsStore(context: Context) {
     var lastScanImages: Int
         get() = prefs.getInt("lastScanImages", 0)
         set(value) { prefs.edit().putInt("lastScanImages", value).apply() }
+
+    /** Last device-cleaning scan: junk (pre-ticked) bytes, score, when (0 = never). */
+    var cleanJunkBytes: Long
+        get() = prefs.getLong("cleanJunkBytes", 0L)
+        set(value) { prefs.edit().putLong("cleanJunkBytes", value).apply() }
+
+    var cleanScore: Int
+        get() = prefs.getInt("cleanScore", -1)
+        set(value) { prefs.edit().putInt("cleanScore", value).apply() }
+
+    var cleanScannedMs: Long
+        get() = prefs.getLong("cleanScannedMs", 0L)
+        set(value) { prefs.edit().putLong("cleanScannedMs", value).apply() }
+
+    var lastCleanedMs: Long
+        get() = prefs.getLong("lastCleanedMs", 0L)
+        set(value) { prefs.edit().putLong("lastCleanedMs", value).apply() }
 }

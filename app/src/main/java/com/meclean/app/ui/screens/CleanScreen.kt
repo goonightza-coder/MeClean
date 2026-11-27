@@ -67,6 +67,9 @@ private fun CleanKind.title(): String = when (this) {
     CleanKind.APK -> "ไฟล์ติดตั้ง (.apk)"
     CleanKind.TEMP -> "ไฟล์ชั่วคราว"
     CleanKind.LARGE -> "ไฟล์ใหญ่ (50 อันดับ)"
+    CleanKind.UNKNOWN -> "ไม่รู้ว่าเป็นของแอปไหน"
+    CleanKind.EMPTY -> "โฟลเดอร์ว่าง"
+    CleanKind.OLD -> "ดาวน์โหลดเก่าและไฟล์สำรอง"
 }
 
 private fun CleanKind.note(): String = when (this) {
@@ -74,9 +77,12 @@ private fun CleanKind.note(): String = when (this) {
     CleanKind.APK -> "เลือกให้เฉพาะไฟล์ของแอปที่ติดตั้งรุ่นเดียวกันหรือใหม่กว่าแล้ว"
     CleanKind.TEMP -> "เลือกให้ · ตัวอย่างภาพ ไฟล์ชั่วคราว ไฟล์บันทึกเก่า และดาวน์โหลดไม่ครบ"
     CleanKind.LARGE -> "ไม่เลือกให้ · ดูแล้วเลือกเอง"
+    CleanKind.UNKNOWN -> "ไม่เลือกให้ · ตรวจก่อนลบ"
+    CleanKind.EMPTY -> "เลือกให้"
+    CleanKind.OLD -> "ไม่เลือกให้"
 }
 
-private val ORDER = listOf(CleanKind.ORPHAN, CleanKind.APK, CleanKind.TEMP, CleanKind.LARGE)
+private val ORDER = CleanKind.values().toList()
 
 @Composable
 fun CleanScreen(

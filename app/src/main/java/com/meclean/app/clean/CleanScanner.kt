@@ -24,7 +24,8 @@ import java.util.PriorityQueue
 
 /**
  * Device-cleaning scan ("ทำความสะอาดเครื่อง"): one walk of primary shared storage that finds
- * leftover app folders, APK files, temporary files and the largest files.
+ * leftover app folders, APK files, temporary / cache files, empty folders, old downloads and the
+ * largest files.
  *
  * Walk rules: start at the storage root; of root/Android only Android/media is entered (never
  * Android/data, Android/obb); symlinks are never followed (attributes are read with NOFOLLOW_LINKS);
@@ -32,9 +33,12 @@ import java.util.PriorityQueue
  * depth <= [StorageWalker.MAX_DEPTH]; iterative. A failing entry is skipped; only
  * CancellationException escapes [scan].
  *
- * Installed apps: only what Android 11+ package visibility shows without QUERY_ALL_PACKAGES
- * (getInstalledPackages + launcher activities, the manifest declares a MAIN/LAUNCHER query). That
- * set is incomplete, so "not installed" verdicts are never recommended.
+ * Installed apps: the manifest declares QUERY_ALL_PACKAGES (granted at install), so on every
+ * Android version the full list is visible, including apps uninstalled with "keep data". Only
+ * then ([Run.fullVisibility]) are leftover folders of missing apps pre-ticked.
+ *
+ * Every path is listed at most once: anything inside a pre-ticked leftover folder goes with that
+ * folder and is not listed again (except in LARGE, which is never pre-ticked).
  */
 class CleanScanner(context: Context) {
 
@@ -42,14 +46,17 @@ class CleanScanner(context: Context) {
     private val pm: PackageManager = appContext.packageManager
     private val ownPackage: String = appContext.packageName
 
-    /** Leftover-folder candidate; [bytes] collects the size of everything walked inside. */
+    /** Leftover-folder candidate; [bytes] / [newestMs] are filled in by the walk. */
     private class Orphan(
         val dir: File,
         val parentRel: String,
+        val kind: CleanKind,
         val label: String,
         val packageName: String?,
+        val recommended: Boolean,
     ) {
         var bytes = 0L
+        var newestMs = 0L
     }
 
     private class Large(
@@ -61,16 +68,25 @@ class CleanScanner(context: Context) {
 
     private class Frame(val dir: File, val depth: Int, val rel: String)
 
+    private class EmptyCand(val dir: File, val parentRel: String, val mtimeMs: Long)
+
     /** Per-scan mutable state. */
     private class Run(
         val installed: Set<String>,
+        val fullVisibility: Boolean,
+        val rootPath: String,
         val nowMs: Long,
         val onProgress: (Int, Int) -> Unit,
     ) {
         val orphans = ArrayList<Orphan>()
         val apks = ArrayList<CleanItem>()
         val temps = ArrayList<CleanItem>()
+        val olds = ArrayList<CleanItem>()
         val large = PriorityQueue<Large>(MAX_LARGE + 1, compareBy<Large> { it.size })
+        /** Folders that may be empty (absolute path -> candidate). */
+        val emptyCands = HashMap<String, EmptyCand>()
+        /** Folders that hold something (a file, a skipped entry, an unreadable part). */
+        val hasContent = HashSet<String>()
         var visited = 0
         var lastEmitMs = 0L
         val dateFormat = SimpleDateFormat("dd MMM yyyy", Locale("th", "TH"))
@@ -85,12 +101,23 @@ class CleanScanner(context: Context) {
                 // a faulty observer must not break the scan
             }
         }
+
+        /** [dirPath] and every folder above it (up to the root) are not empty. */
+        fun markContent(dirPath: String) {
+            var p = dirPath.trimEnd('/')
+            while (p.length > rootPath.length && hasContent.add(p)) {
+                val cut = p.lastIndexOf('/')
+                if (cut <= 0) break
+                p = p.substring(0, cut)
+            }
+        }
     }
 
     suspend fun scan(onProgress: (done: Int, total: Int) -> Unit): CleanResult = withContext(Dispatchers.IO) {
         val installed = installedPackages()
-        val run = Run(installed, System.currentTimeMillis(), onProgress)
+        val full = (Build.VERSION.SDK_INT < 30 || hasQueryAllPackages()) && installed.size >= MIN_VISIBLE_APPS
         val root = StorageWalker.root()
+        val run = Run(installed, full, root?.absolutePath?.trimEnd('/') ?: "", System.currentTimeMillis(), onProgress)
         val rootKids = if (root == null) null else StorageWalker.listChildren(root)
         if (root != null && rootKids != null) {
             // first pass over the root: files now, directories counted for the progress total
@@ -123,9 +150,9 @@ class CleanScanner(context: Context) {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    // skip this folder
+                    run.markContent(dir.absolutePath) // partly scanned: never call it empty
                 } catch (e: OutOfMemoryError) {
-                    // skip this folder
+                    run.markContent(dir.absolutePath)
                 }
                 run.progress(idx + 1, total, idx + 1 == total)
             }
@@ -159,12 +186,19 @@ class CleanScanner(context: Context) {
             return
         }
         if (name.equals(THUMBNAILS, ignoreCase = true)) {
-            reportThumbnails(run, dir, a, "", 1, null)
+            reportWholeDir(run, dir, a, "", 1, null, "ตัวอย่างภาพที่ระบบสร้างใหม่ได้")
+            return
+        }
+        if (name.equals(LOST_DIR, ignoreCase = true)) {
+            reportWholeDir(run, dir, a, "", 1, null, "ชิ้นส่วนไฟล์ที่ระบบกู้มา")
             return
         }
         val orphan = topLevelOrphan(run, dir, name)
         if (orphan != null) run.orphans.add(orphan)
-        walk(run, dir, 1, rel, orphan)
+        // plain "cache" / "temp" folders count as cache only in a folder that is clearly an app's
+        val lower = name.lowercase(Locale.ROOT)
+        val appArea = (PACKAGE_RE.matches(name) && name.count { it == '.' } >= 2) || lower in KNOWN_FOLDERS
+        walk(run, dir, 1, rel, orphan, appArea, emptyOk = true)
     }
 
     /** root/Android: only Android/media is entered; its children may be leftover app folders. */
@@ -193,15 +227,16 @@ class CleanScanner(context: Context) {
                 val name = child.name
                 if (name == StorageWalker.TRASH_DIR_NAME) continue
                 if (name.equals(THUMBNAILS, ignoreCase = true)) {
-                    reportThumbnails(run, child, a, mediaRel, 3, null)
+                    reportWholeDir(run, child, a, mediaRel, 3, null, "ตัวอย่างภาพที่ระบบสร้างใหม่ได้")
                     continue
                 }
                 var orphan: Orphan? = null
                 if (PACKAGE_RE.matches(name) && !isInstalled(name, run.installed) && !isSystemLike(name)) {
-                    orphan = Orphan(child, mediaRel, name, name)
+                    orphan = Orphan(child, mediaRel, CleanKind.ORPHAN, appLabel(name), name, run.fullVisibility)
                     run.orphans.add(orphan)
                 }
-                walk(run, child, 3, "$mediaRel$name/", orphan)
+                // empty folders are never looked for under Android/ (apps expect their own folders)
+                walk(run, child, 3, "$mediaRel$name/", orphan, appArea = true, emptyOk = false)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -212,54 +247,103 @@ class CleanScanner(context: Context) {
         }
     }
 
-    /** Iterative walk of the subtree under [start] (already accepted, at [startDepth], own rel [startRel]). */
-    private suspend fun walk(run: Run, start: File, startDepth: Int, startRel: String, owner: Orphan?) {
+    /**
+     * Iterative walk of the subtree under [start] (already accepted, at [startDepth], own rel
+     * [startRel]). [appArea]: the subtree clearly belongs to an app (Android/media/<pkg>, a folder
+     * named like a package or a known app folder), so plain "cache" / "temp" folders in it are cache;
+     * elsewhere only dot-named ones (".cache", ".tmp") are. [emptyOk]: look for empty folders here.
+     */
+    private suspend fun walk(
+        run: Run,
+        start: File,
+        startDepth: Int,
+        startRel: String,
+        owner: Orphan?,
+        appArea: Boolean,
+        emptyOk: Boolean,
+    ) {
+        val absorbed = owner?.recommended == true // everything inside goes with the folder
         val stack = ArrayList<Frame>()
         stack.add(Frame(start, startDepth, startRel))
         while (stack.isNotEmpty()) {
             val f = stack.removeAt(stack.size - 1)
-            val kids = StorageWalker.listChildren(f.dir) ?: continue
+            val dirPath = f.dir.absolutePath
+            val kids = StorageWalker.listChildren(f.dir)
+            if (kids == null) {
+                run.markContent(dirPath)
+                continue
+            }
+            if (emptyOk && !StorageWalker.isProtectedFolder(f.rel)) {
+                val parentRel = f.rel.trimEnd('/').substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
+                val mtime = try {
+                    f.dir.lastModified()
+                } catch (e: Exception) {
+                    run.nowMs
+                }
+                run.emptyCands[dirPath] = EmptyCand(f.dir, parentRel, mtime)
+            }
             for (child in kids) {
                 tick(run)
                 try {
-                    val a = attrs(child) ?: continue
-                    if (a.isSymbolicLink) continue
+                    val a = attrs(child)
+                    if (a == null || a.isSymbolicLink || a.isOther) {
+                        run.markContent(dirPath)
+                        continue
+                    }
                     if (a.isRegularFile) {
+                        run.markContent(dirPath)
                         handleFile(run, child, a, f.rel, owner)
                         continue
                     }
-                    if (!a.isDirectory) continue
+                    if (!a.isDirectory) {
+                        run.markContent(dirPath)
+                        continue
+                    }
                     val name = child.name
-                    if (name == StorageWalker.TRASH_DIR_NAME) continue
                     val depth = f.depth + 1
-                    if (depth > StorageWalker.MAX_DEPTH) continue
+                    if (name == StorageWalker.TRASH_DIR_NAME || depth > StorageWalker.MAX_DEPTH) {
+                        run.markContent(dirPath)
+                        continue
+                    }
                     if (name.equals(THUMBNAILS, ignoreCase = true)) {
-                        reportThumbnails(run, child, a, f.rel, depth, owner)
+                        run.markContent(dirPath)
+                        reportWholeDir(run, child, a, f.rel, depth, owner, "ตัวอย่างภาพที่ระบบสร้างใหม่ได้")
+                        continue
+                    }
+                    val lower = name.lowercase(Locale.ROOT)
+                    if (lower in CACHE_DIR_NAMES && (name.startsWith(".") || appArea)) {
+                        run.markContent(dirPath)
+                        reportWholeDir(run, child, a, f.rel, depth, owner, "แคชที่แอปสร้างใหม่ได้")
                         continue
                     }
                     stack.add(Frame(child, depth, f.rel + name + "/"))
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    // skip entry
+                    run.markContent(dirPath)
                 } catch (e: OutOfMemoryError) {
-                    // skip entry
+                    run.markContent(dirPath)
                 }
             }
+            if (absorbed) run.emptyCands.remove(dirPath)
         }
     }
 
-    /** ".thumbnails": reported whole (size of its contents), never looked into for other kinds. */
-    private suspend fun reportThumbnails(
+    /** A folder reported whole (size of its contents) and never looked into for other kinds. */
+    private suspend fun reportWholeDir(
         run: Run,
         dir: File,
         a: BasicFileAttributes,
         parentRel: String,
         depth: Int,
         owner: Orphan?,
+        info: String,
     ) {
         val size = treeSize(dir, depth)
-        if (owner != null) owner.bytes += size
+        if (owner != null) {
+            owner.bytes += size
+            if (owner.recommended) return // goes with the leftover folder
+        }
         if (size <= 0L) return
         val path = dir.absolutePath
         run.temps.add(
@@ -272,7 +356,7 @@ class CleanScanner(context: Context) {
                 sizeBytes = size,
                 dateModifiedSec = a.lastModifiedTime().toMillis() / 1000L,
                 isDir = true,
-                info = "ตัวอย่างภาพที่ระบบสร้างใหม่ได้",
+                info = info,
                 recommended = true,
             )
         )
@@ -280,21 +364,26 @@ class CleanScanner(context: Context) {
 
     private fun handleFile(run: Run, file: File, a: BasicFileAttributes, parentRel: String, owner: Orphan?) {
         val size = a.size()
-        if (owner != null) owner.bytes += size
+        val mtimeMs = a.lastModifiedTime().toMillis()
+        if (owner != null) {
+            owner.bytes += size
+            if (mtimeMs > owner.newestMs) owner.newestMs = mtimeMs
+        }
         val name = file.name
         // Android 11+ system trash (".trashed-") and downloads still being written (".pending-"):
         // never offer them, moving them would break the system trash / the download.
         if (name.startsWith(".trashed-") || name.startsWith(".pending-")) return
+        val absorbed = owner?.recommended == true
         val ext = StorageWalker.extensionOf(name)
-        val mtimeMs = a.lastModifiedTime().toMillis()
+        val age = run.nowMs - mtimeMs
         when {
             ext == "apk" -> {
-                if (size > 0L) run.apks.add(apkItem(file, parentRel, size, mtimeMs))
+                if (size > 0L && !absorbed) run.apks.add(apkItem(file, parentRel, size, mtimeMs))
                 return
             }
             ext in DOWNLOAD_EXTS || ext in TEMP_EXTS -> {
-                if (size > 0L) {
-                    val old = run.nowMs - mtimeMs > DAY_MS
+                if (size > 0L && !absorbed) {
+                    val old = age > DAY_MS
                     val base = if (ext in DOWNLOAD_EXTS) "ดาวน์โหลดไม่ครบ" else "ไฟล์ชั่วคราว"
                     run.temps.add(
                         fileItem(
@@ -306,10 +395,20 @@ class CleanScanner(context: Context) {
                 }
                 return
             }
-            ext == "log" && run.nowMs - mtimeMs > LOG_AGE_MS -> {
-                if (size > 0L) {
+            ext == "log" && age > LOG_AGE_MS -> {
+                if (size > 0L && !absorbed) {
                     run.temps.add(fileItem(CleanKind.TEMP, file, parentRel, size, mtimeMs, "ไฟล์บันทึก (log)", true))
                 }
+                return
+            }
+            ext in BACKUP_EXTS && age > BACKUP_AGE_MS -> {
+                if (size > 0L && !absorbed) {
+                    run.olds.add(fileItem(CleanKind.OLD, file, parentRel, size, mtimeMs, "ไฟล์สำรองเก่า · ${dateText(run, mtimeMs)}", false))
+                }
+                return
+            }
+            !absorbed && size >= OLD_DOWNLOAD_MIN_BYTES && age > OLD_DOWNLOAD_AGE_MS && isDownloadRel(parentRel) -> {
+                run.olds.add(fileItem(CleanKind.OLD, file, parentRel, size, mtimeMs, "ดาวน์โหลดเมื่อ ${dateText(run, mtimeMs)}", false))
                 return
             }
         }
@@ -325,6 +424,17 @@ class CleanScanner(context: Context) {
                 }
             }
         }
+    }
+
+    private fun isDownloadRel(parentRel: String): Boolean {
+        val top = parentRel.substringBefore('/').lowercase(Locale.ROOT)
+        return top == "download" || top == "downloads"
+    }
+
+    private fun dateText(run: Run, ms: Long): String = try {
+        run.dateFormat.format(Date(ms))
+    } catch (e: Exception) {
+        ""
     }
 
     /** Total size of regular files under [dir] (same walk rules, symlinks never followed). */
@@ -362,19 +472,19 @@ class CleanScanner(context: Context) {
         if (StorageWalker.isStandardTopDir(name)) return null
         if (name.equals(ownPackage, ignoreCase = true)) return null
         val lower = name.lowercase(Locale.ROOT)
-        if (lower == "miui") return null
+        if (lower in NEVER_REPORT) return null
         val known = KNOWN_FOLDERS[lower]
         if (known != null) {
-            if (known.isEmpty()) return null
             for (p in known) if (isInstalled(p, run.installed)) return null
-            return Orphan(dir, "", name, known.first())
+            return Orphan(dir, "", CleanKind.ORPHAN, appLabel(known.first()), known.first(), run.fullVisibility)
         }
-        if (PACKAGE_RE.matches(name) && name.count { it == '.' } >= 2 &&
-            !isInstalled(name, run.installed) && !isSystemLike(name)
-        ) {
-            return Orphan(dir, "", name, name)
+        if (PACKAGE_RE.matches(name) && name.count { it == '.' } >= 2) {
+            if (isInstalled(name, run.installed) || isSystemLike(name)) return null
+            return Orphan(dir, "", CleanKind.ORPHAN, appLabel(name), name, run.fullVisibility)
         }
-        return null
+        // some other folder: maybe left by an app, maybe the user's own. Listed (never pre-ticked)
+        // only when nothing inside changed for months, see buildItems.
+        return Orphan(dir, "", CleanKind.UNKNOWN, name, null, recommended = false)
     }
 
     /** Packages that are often installed but hidden from package visibility: never call them leftovers. */
@@ -390,12 +500,21 @@ class CleanScanner(context: Context) {
         return installedInfo(pkg) != null
     }
 
+    private fun appLabel(pkg: String): String = APP_NAMES[pkg] ?: pkg
+
+    private fun hasQueryAllPackages(): Boolean = try {
+        appContext.checkSelfPermission(android.Manifest.permission.QUERY_ALL_PACKAGES) ==
+            PackageManager.PERMISSION_GRANTED
+    } catch (e: Exception) {
+        false
+    }
+
     @Suppress("DEPRECATION")
     private fun installedInfo(pkg: String): PackageInfo? = try {
         if (Build.VERSION.SDK_INT >= 33) {
-            pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0L))
+            pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(PKG_FLAGS.toLong()))
         } else {
-            pm.getPackageInfo(pkg, 0)
+            pm.getPackageInfo(pkg, PKG_FLAGS)
         }
     } catch (e: PackageManager.NameNotFoundException) {
         null
@@ -408,9 +527,9 @@ class CleanScanner(context: Context) {
         val out = HashSet<String>()
         try {
             val pkgs = if (Build.VERSION.SDK_INT >= 33) {
-                pm.getInstalledPackages(PackageManager.PackageInfoFlags.of(0L))
+                pm.getInstalledPackages(PackageManager.PackageInfoFlags.of(PKG_FLAGS.toLong()))
             } else {
-                    pm.getInstalledPackages(0)
+                pm.getInstalledPackages(PKG_FLAGS)
             }
             for (p in pkgs) {
                 val n = p.packageName
@@ -424,7 +543,7 @@ class CleanScanner(context: Context) {
             val acts = if (Build.VERSION.SDK_INT >= 33) {
                 pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0L))
             } else {
-                    pm.queryIntentActivities(intent, 0)
+                pm.queryIntentActivities(intent, 0)
             }
             for (r in acts) {
                 val n = r.activityInfo?.packageName
@@ -466,9 +585,7 @@ class CleanScanner(context: Context) {
         }
         val installedPkg = installedInfo(pkg)
         val (text, rec) = when {
-            installedPkg == null ->
-                // not visible: may still be installed (package visibility), never recommended
-                "ยังไม่ได้ติดตั้ง" to false
+            installedPkg == null -> "ยังไม่ได้ติดตั้ง" to false
             versionOf(installedPkg) >= versionOf(info) -> "ติดตั้งแล้ว (รุ่นเดียวกันหรือใหม่กว่า)" to true
             else -> "ใหม่กว่ารุ่นที่ติดตั้ง" to false
         }
@@ -503,38 +620,66 @@ class CleanScanner(context: Context) {
 
     private fun buildItems(run: Run): List<CleanItem> {
         val orphanItems = ArrayList<CleanItem>()
+        val takenDirs = ArrayList<String>() // pre-ticked leftover folders: nothing inside is listed again
         for (o in run.orphans) {
-            if (o.bytes <= 0L) continue // empty folders belong to the empty-folder scanner
+            if (o.bytes <= 0L) continue // empty: reported as an empty folder instead
+            if (o.kind == CleanKind.UNKNOWN && run.nowMs - o.newestMs < UNKNOWN_IDLE_MS) continue
             val path = o.dir.absolutePath
             val mtime = try {
                 o.dir.lastModified()
             } catch (e: Exception) {
                 0L
             }
+            val info = when {
+                o.kind == CleanKind.UNKNOWN -> "ไม่มีอะไรเปลี่ยนตั้งแต่ ${dateText(run, o.newestMs)} · ตรวจก่อนลบ"
+                !run.fullVisibility -> "อาจไม่มีแอป ${o.label} ในเครื่องแล้ว · ตรวจก่อนลบ"
+                o.label != o.packageName -> "${o.label} ถูกลบไปแล้ว"
+                else -> "ไม่พบแอปนี้ในเครื่องแล้ว"
+            }
+            if (o.recommended) takenDirs.add(path.trimEnd('/') + "/")
             orphanItems.add(
                 CleanItem(
                     id = syntheticId(path),
-                    kind = CleanKind.ORPHAN,
+                    kind = o.kind,
                     path = path,
                     name = o.dir.name,
                     relativePath = o.parentRel,
                     sizeBytes = o.bytes,
                     dateModifiedSec = mtime / 1000L,
                     isDir = true,
-                    info = "ไม่พบแอปนี้ในเครื่อง · ${o.label}",
-                    recommended = false,
+                    info = info,
+                    recommended = o.recommended,
                     packageName = o.packageName,
+                )
+            )
+        }
+        // empty folders: only the topmost one of an empty subtree, untouched for a day
+        val emptyItems = ArrayList<CleanItem>()
+        for ((path, c) in run.emptyCands) {
+            if (path in run.hasContent) continue
+            val parent = path.substringBeforeLast('/', "")
+            if (parent in run.emptyCands && parent !in run.hasContent) continue
+            if (run.nowMs - c.mtimeMs < DAY_MS) continue
+            if (takenDirs.any { path.startsWith(it) }) continue
+            emptyItems.add(
+                CleanItem(
+                    id = syntheticId(path),
+                    kind = CleanKind.EMPTY,
+                    path = path,
+                    name = c.dir.name,
+                    relativePath = c.parentRel,
+                    sizeBytes = 0L,
+                    dateModifiedSec = c.mtimeMs / 1000L,
+                    isDir = true,
+                    info = c.parentRel.trimEnd('/').ifEmpty { "/" },
+                    recommended = true,
                 )
             )
         }
         val largeItems = ArrayList<CleanItem>(run.large.size)
         for (l in run.large) {
             val folder = l.parentRel.trimEnd('/').ifEmpty { "/" }
-            val date = try {
-                run.dateFormat.format(Date(l.mtimeMs))
-            } catch (e: Exception) {
-                ""
-            }
+            val date = dateText(run, l.mtimeMs)
             largeItems.add(
                 fileItem(
                     CleanKind.LARGE, l.file, l.parentRel, l.size, l.mtimeMs,
@@ -544,11 +689,16 @@ class CleanScanner(context: Context) {
             )
         }
         val out = ArrayList<CleanItem>()
-        out.addAll(orphanItems.sortedByDescending { it.sizeBytes })
+        out.addAll(orphanItems.filter { it.kind == CleanKind.ORPHAN }.sortedByDescending { it.sizeBytes })
+        out.addAll(orphanItems.filter { it.kind == CleanKind.UNKNOWN }.sortedByDescending { it.sizeBytes })
         out.addAll(run.apks.sortedByDescending { it.sizeBytes })
         out.addAll(run.temps.sortedByDescending { it.sizeBytes })
+        out.addAll(emptyItems.sortedBy { it.path.lowercase(Locale.ROOT) }.take(MAX_EMPTY))
+        out.addAll(run.olds.sortedByDescending { it.sizeBytes }.take(MAX_OLD))
         out.addAll(largeItems.sortedByDescending { it.sizeBytes })
-        return out
+        // one row per path (a list with a repeated id would crash the screen)
+        val seen = HashSet<Long>()
+        return out.filter { seen.add(it.id) }
     }
 
     private fun appCacheBytes(): Long {
@@ -568,15 +718,31 @@ class CleanScanner(context: Context) {
         const val PROGRESS_MS = 100L
         const val DAY_MS = 86_400_000L
         const val LOG_AGE_MS = 7L * DAY_MS
+        const val BACKUP_AGE_MS = 30L * DAY_MS
+        const val OLD_DOWNLOAD_AGE_MS = 90L * DAY_MS
+        const val OLD_DOWNLOAD_MIN_BYTES = 1L * 1024L * 1024L
+        const val UNKNOWN_IDLE_MS = 180L * DAY_MS
         const val LARGE_MIN_BYTES = 50L * 1024L * 1024L
         const val MAX_LARGE = 50
+        const val MAX_EMPTY = 500
+        const val MAX_OLD = 200
+        /** Fewer visible apps than this means the list is cut down: never pre-tick leftovers. */
+        const val MIN_VISIBLE_APPS = 15
+        /** MATCH_DISABLED_COMPONENTS | MATCH_UNINSTALLED_PACKAGES (apps removed with "keep data"). */
+        const val PKG_FLAGS = 0x00000200 or 0x00002000
         const val THUMBNAILS = ".thumbnails"
+        const val LOST_DIR = "LOST.DIR"
 
         val PACKAGE_RE = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$")
         val DOWNLOAD_EXTS = setOf("crdownload", "part", "partial", "download")
         val TEMP_EXTS = setOf("tmp", "temp")
+        val BACKUP_EXTS = setOf("bak", "old")
+        val CACHE_DIR_NAMES = setOf(".cache", "cache", ".caches", "caches", ".tmp", "tmp", ".temp", "temp")
 
-        /** Lower-case top-level folder name -> packages that create it (empty = never report). */
+        /** Top-level folders that belong to the system / phone maker: never listed. */
+        val NEVER_REPORT = setOf("miui", "bluetooth", "lost.dir", ".thumbnails", "android")
+
+        /** Lower-case top-level folder name -> packages that create it. */
         val KNOWN_FOLDERS: Map<String, List<String>> = mapOf(
             "telegram" to listOf("org.telegram.messenger", "org.telegram.plus", "org.thunderdog.challegram"),
             "whatsapp" to listOf("com.whatsapp", "com.whatsapp.w4b"),
@@ -588,7 +754,38 @@ class CleanScanner(context: Context) {
             "shopee" to listOf("com.shopee.th"),
             "tiktok" to listOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill"),
             "lazada" to listOf("com.lazada.android"),
-            "miui" to emptyList(),
+            "line" to listOf("jp.naver.line.android"),
+            "ucdownloads" to listOf("com.UCMobile.intl", "com.uc.browser.en"),
+            "xender" to listOf("cn.xender"),
+            "shareit" to listOf("com.lenovo.anyshare.gps"),
+            "capcut" to listOf("com.lemon.lvoverseas"),
+            "zalo" to listOf("com.zing.zalo"),
+            "snapchat" to listOf("com.snapchat.android"),
+        )
+
+        /** Friendly names for leftover folders. */
+        val APP_NAMES: Map<String, String> = mapOf(
+            "org.telegram.messenger" to "Telegram",
+            "com.whatsapp" to "WhatsApp",
+            "com.viber.voip" to "Viber",
+            "com.kakao.talk" to "KakaoTalk",
+            "com.tencent.mm" to "WeChat",
+            "com.niksoftware.snapseed" to "Snapseed",
+            "com.intsig.camscanner" to "CamScanner",
+            "com.shopee.th" to "Shopee",
+            "com.zhiliaoapp.musically" to "TikTok",
+            "com.ss.android.ugc.trill" to "TikTok",
+            "com.lazada.android" to "Lazada",
+            "jp.naver.line.android" to "LINE",
+            "com.UCMobile.intl" to "UC Browser",
+            "cn.xender" to "Xender",
+            "com.lenovo.anyshare.gps" to "SHAREit",
+            "com.lemon.lvoverseas" to "CapCut",
+            "com.zing.zalo" to "Zalo",
+            "com.snapchat.android" to "Snapchat",
+            "com.facebook.katana" to "Facebook",
+            "com.facebook.orca" to "Messenger",
+            "com.instagram.android" to "Instagram",
         )
     }
 }
@@ -635,6 +832,56 @@ object CleanTools {
             // partial total
         }
         return total
+    }
+
+    /** True when any regular file (or link / unreadable part) lies anywhere under [dir]. Never throws. */
+    fun hasAnyFile(dir: File): Boolean {
+        try {
+            val stack = ArrayList<File>()
+            stack.add(dir)
+            var n = 0
+            while (stack.isNotEmpty()) {
+                val d = stack.removeAt(stack.size - 1)
+                val kids = StorageWalker.listChildren(d) ?: return true
+                for (k in kids) {
+                    if (++n > 200_000) return true
+                    if (StorageWalker.isSymlink(k)) return true
+                    if (k.isDirectory) stack.add(k) else return true
+                }
+            }
+            return false
+        } catch (e: Exception) {
+            return true
+        }
+    }
+
+    /** Largest files under [dir] (path relative to [dir], size), largest first. Never throws. */
+    fun largestInside(dir: File, limit: Int = 30): List<Pair<String, Long>> {
+        val out = java.util.PriorityQueue<Pair<String, Long>>(limit + 1, compareBy { it.second })
+        try {
+            val base = dir.absolutePath.trimEnd('/') + "/"
+            val stack = ArrayList<File>()
+            stack.add(dir)
+            var n = 0
+            while (stack.isNotEmpty()) {
+                val d = stack.removeAt(stack.size - 1)
+                val kids = StorageWalker.listChildren(d) ?: continue
+                for (k in kids) {
+                    if (++n > 200_000) break
+                    if (StorageWalker.isSymlink(k)) continue
+                    if (k.isDirectory) {
+                        stack.add(k)
+                    } else {
+                        val e = k.absolutePath.removePrefix(base) to k.length()
+                        out.add(e)
+                        if (out.size > limit) out.poll()
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            // partial list
+        }
+        return out.sortedByDescending { it.second }
     }
 
     /**

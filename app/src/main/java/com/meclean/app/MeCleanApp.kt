@@ -40,6 +40,10 @@ class MeCleanApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        try {
+            com.meclean.app.data.CrashLog.install(this)
+        } catch (e: Exception) {
+        }
         // re-arm the weekly reminder (alarms are lost on app update / force stop)
         try {
             Reminder.apply(this)

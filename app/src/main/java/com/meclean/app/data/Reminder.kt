@@ -86,6 +86,14 @@ object Reminder {
             val n = countNew(context, last)
             if (n > 0) "มีรูปและวิดีโอใหม่ $n รายการตั้งแต่สแกนล่าสุด แตะเพื่อสแกน"
             else "ถึงเวลาตรวจรูป วิดีโอ และไฟล์ซ้ำประจำสัปดาห์"
+        }.let { base ->
+            // junk found by the last device-cleaning scan (only a hint, files may have changed since)
+            val junk = app.settings.cleanJunkBytes
+            if (app.settings.cleanScannedMs > 0L && junk >= 50L * 1024L * 1024L) {
+                "$base\nขยะที่พบครั้งล่าสุด ${formatBytes(junk)} · แตะเพื่อทำความสะอาดเครื่อง"
+            } else {
+                base
+            }
         }
         val open = PendingIntent.getActivity(
             context, 8, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),

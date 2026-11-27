@@ -11,7 +11,14 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.meclean.app.MeCleanApp
+import com.meclean.app.clean.AppEntry
+import com.meclean.app.clean.AppScanner
 import com.meclean.app.clean.CleanItem
+import com.meclean.app.clean.CleanKind
+import com.meclean.app.clean.CleanTools
+import com.meclean.app.clean.cleanScore
+import com.meclean.app.clean.recommendedBytes
+import com.meclean.app.data.CrashLog
 import com.meclean.app.clean.CleanResult
 import com.meclean.app.clean.CleanScanner
 import com.meclean.app.clean.toMediaImage
@@ -54,6 +61,7 @@ sealed interface UiEvent {
     class LaunchSystem(val sender: IntentSender) : UiEvent
     class Message(val text: String) : UiEvent
     object GoDone : UiEvent
+    object GoCleanDone : UiEvent
 }
 
 /** Filter chips of the results screen. Which chips show depends on the category tab. */
@@ -131,6 +139,27 @@ data class LastBatch(
             if (isEmpty()) add("$count รายการ")
         }.joinToString(" ")
 }
+
+/** "แอปในเครื่อง": [hasAccess] = Usage access is on; [apps] null until loaded. */
+data class AppsUi(
+    val hasAccess: Boolean = false,
+    val loading: Boolean = false,
+    val apps: List<AppEntry>? = null,
+    val error: String? = null,
+)
+
+/** "ล้างเสร็จแล้ว": score and free space before / after, and what went (title, count, bytes). */
+data class CleanDone(
+    val scoreBefore: Int,
+    val scoreAfter: Int,
+    val bytes: Long,
+    val spaceBefore: StorageSnapshot,
+    val spaceAfter: StorageSnapshot,
+    val lines: List<Triple<CleanKind, Int, Long>>,
+)
+
+/** Biggest files inside a listed folder ("แตะเพื่อดูข้างใน"). */
+data class FolderPeek(val itemId: Long, val loading: Boolean, val files: List<Pair<String, Long>>)
 
 /** State of the "clean the phone" screen. */
 data class CleanUi(
@@ -215,7 +244,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingTrashIds: List<Long> = emptyList()
     private var pendingSpaceBefore: StorageSnapshot? = null
 
+    /** Text of the crash of the previous run, shown once on start (null = none). */
+    private val _crashReport = MutableStateFlow<String?>(null)
+    val crashReport: StateFlow<String?> = _crashReport.asStateFlow()
+
+    fun dismissCrashReport() {
+        _crashReport.value = null
+    }
+
     init {
+        viewModelScope.launch(Dispatchers.IO) {
+            _crashReport.value = CrashLog.takeReport(app)
+        }
         viewModelScope.launch(Dispatchers.IO) {
             _aiAvailable.value = app.embedder.isAvailable
             runCatching { trash.purgeExpired(30) }
@@ -852,6 +892,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _cleanSelected = MutableStateFlow<Set<Long>>(emptySet())
     val cleanSelected: StateFlow<Set<Long>> = _cleanSelected.asStateFlow()
 
+    private val _cleanDone = MutableStateFlow<CleanDone?>(null)
+    val cleanDone: StateFlow<CleanDone?> = _cleanDone.asStateFlow()
+
+    private val _peek = MutableStateFlow<FolderPeek?>(null)
+    val peek: StateFlow<FolderPeek?> = _peek.asStateFlow()
+
     private var cleanJob: Job? = null
 
     /** Needs "All files access" (the UI checks first). Pre-ticks the recommended items when done. */
@@ -860,15 +906,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _clean.value = CleanUi(running = true)
         cleanJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                val r = CleanScanner(app).scan { d, t -> _clean.update { it.copy(done = d, total = t) } }
+                val raw = CleanScanner(app).scan { d, t -> _clean.update { it.copy(done = d, total = t) } }
+                val r = raw.copy(items = raw.items.distinctBy { it.id }) // a repeated id would crash the list
                 _clean.value = CleanUi(result = r)
                 _cleanSelected.value = r.items.filter { it.recommended }.map { it.id }.toSet()
+                saveCleanSummary(r)
             } catch (e: CancellationException) {
                 _clean.value = CleanUi()
                 throw e
             } catch (e: Throwable) {
                 _clean.value = CleanUi(error = e.message ?: e.javaClass.simpleName)
             }
+        }
+    }
+
+    /** Score of [junk] bytes on the current storage (free space as it is now). */
+    fun scoreFor(junk: Long): Int {
+        val st = _storage.value
+        return cleanScore(junk, st.totalBytes, st.freeBytes)
+    }
+
+    private fun saveCleanSummary(r: CleanResult) {
+        try {
+            val st = StorageInfo.read(app)
+            _storage.value = st
+            val junk = r.recommendedBytes()
+            app.settings.cleanJunkBytes = junk
+            app.settings.cleanScore = cleanScore(junk, st.totalBytes, st.freeBytes)
+            app.settings.cleanScannedMs = System.currentTimeMillis()
+        } catch (e: Exception) {
+            // summary is only a hint
         }
     }
 
@@ -880,10 +947,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _cleanSelected.value = _cleanSelected.value.toMutableSet().also { if (!it.add(id)) it.remove(id) }
     }
 
-    /** "เลือกที่แนะนำ": exactly the recommended items (installed APKs, old temp files, thumbnails). */
+    /** "เลือกที่แนะนำ": exactly the recommended items. */
     fun selectRecommendedClean() {
         val items = _clean.value.result?.items ?: return
         _cleanSelected.value = items.filter { it.recommended }.map { it.id }.toSet()
+    }
+
+    /** Tick / untick every item of one kind (section checkbox, "เลือกทั้งหมด"). */
+    fun setKindSelected(kind: CleanKind, on: Boolean) {
+        val ids = _clean.value.result?.items?.filter { it.kind == kind }?.map { it.id } ?: return
+        _cleanSelected.value = if (on) _cleanSelected.value + ids else _cleanSelected.value - ids.toSet()
+    }
+
+    /** "ล้างทั้งหมดที่แนะนำ": tick exactly the recommended items and move them. */
+    fun cleanAllRecommended() {
+        selectRecommendedClean()
+        moveCleanToTrash()
+    }
+
+    fun peekFolder(item: CleanItem) {
+        if (!item.isDir) return
+        _peek.value = FolderPeek(item.id, true, emptyList())
+        viewModelScope.launch(Dispatchers.IO) {
+            val files = CleanTools.largestInside(java.io.File(item.path))
+            if (_peek.value?.itemId == item.id) _peek.value = FolderPeek(item.id, false, files)
+        }
+    }
+
+    fun closePeek() {
+        _peek.value = null
     }
 
     /** Selected cleaning items go to the MeClean file trash (30 days, restorable). */
@@ -899,31 +991,62 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _busy.value = true
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                // an "empty" folder that got files since the scan is left alone
+                val ready = picked.filter { it.kind != CleanKind.EMPTY || !CleanTools.hasAnyFile(java.io.File(it.path)) }
+                val skipped = picked.size - ready.size
+                if (ready.isEmpty()) {
+                    message("โฟลเดอร์ที่เลือกมีไฟล์ใหม่แล้ว จึงไม่ย้าย")
+                    return@launch
+                }
                 val before = StorageInfo.read(app)
-                val res = fileTrash.moveToTrash(picked.map { it.toMediaImage() })
-                if (res.failed.isNotEmpty()) message("ย้ายไม่สำเร็จ ${res.failed.size} รายการ (ไฟล์เดิมยังอยู่)")
+                val scoreBefore = cleanScore(r.recommendedBytes(), before.totalBytes, before.freeBytes)
+                val res = fileTrash.moveToTrash(ready.map { it.toMediaImage() })
+                val failed = res.failed.size + skipped
+                if (failed > 0) message("ย้ายไม่สำเร็จ $failed รายการ (ไฟล์เดิมยังอยู่)")
                 if (res.moved.isNotEmpty()) {
                     val movedIds = res.moved.map { it.id }.toSet()
+                    val movedItems = ready.filter { it.id in movedIds }
                     // items inside a moved folder went with it: drop them from the list too
-                    val movedDirs = picked.filter { it.isDir && it.id in movedIds }.map { it.path.trimEnd('/') + "/" }
+                    val movedDirs = movedItems.filter { it.isDir }.map { it.path.trimEnd('/') + "/" }
                     val gone = r.items.filter { it.id in movedIds || movedDirs.any { d -> it.path.startsWith(d) } }.map { it.id }.toSet()
-                    val ids = movedIds
-                    _clean.update { st -> st.copy(result = st.result?.copy(items = st.result.items.filter { it.id !in gone })) }
+                    var left: CleanResult? = null
+                    _clean.update { st ->
+                        val nr = st.result?.copy(items = st.result.items.filter { it.id !in gone })
+                        left = nr
+                        st.copy(result = nr)
+                    }
                     _cleanSelected.value = _cleanSelected.value - gone
+                    val after = StorageInfo.read(app)
+                    _storage.value = after
+                    val junkLeft = left?.recommendedBytes() ?: 0L
+                    val scoreAfter = cleanScore(junkLeft, after.totalBytes, after.freeBytes)
+                    val bytes = movedItems.sumOf { it.sizeBytes }
                     _lastBatch.value = LastBatch(
                         batchId = res.batchId,
                         count = res.moved.size,
-                        bytes = picked.filter { it.id in ids }.sumOf { it.sizeBytes },
+                        bytes = bytes,
                         kind = BatchKind.FILE,
                         files = res.moved.size,
                         spaceBefore = before,
-                        spaceAfter = StorageInfo.read(app),
+                        spaceAfter = after,
                     )
+                    _cleanDone.value = CleanDone(
+                        scoreBefore = scoreBefore,
+                        scoreAfter = scoreAfter.coerceAtLeast(scoreBefore),
+                        bytes = bytes,
+                        spaceBefore = before,
+                        spaceAfter = after,
+                        lines = movedItems.groupBy { it.kind }.toSortedMap()
+                            .map { (k, v) -> Triple(k, v.size, v.sumOf { it.sizeBytes }) },
+                    )
+                    app.settings.cleanJunkBytes = junkLeft
+                    app.settings.cleanScore = scoreAfter
+                    app.settings.lastCleanedMs = System.currentTimeMillis()
                     refreshTrashInternal()
-                    send(UiEvent.GoDone)
+                    send(UiEvent.GoCleanDone)
                 }
             } catch (e: Throwable) {
-                message("เกิดข้อผิดพลาด: ${e.message}")
+                message("เกิดข้อผิดพลาด: ${e.message ?: e.javaClass.simpleName}")
             } finally {
                 _busy.value = false
             }
@@ -932,9 +1055,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearAppCache() {
         viewModelScope.launch(Dispatchers.IO) {
-            val freed = com.meclean.app.clean.CleanTools.clearAppCache(app)
+            val freed = CleanTools.clearAppCache(app)
             _clean.update { st -> st.copy(result = st.result?.copy(appCacheBytes = 0L)) }
             message("ล้างแคชของ MeClean แล้ว ${formatBytes(freed)}")
+        }
+    }
+
+    // ---------- apps on the phone ----------
+
+    private val _apps = MutableStateFlow(AppsUi())
+    val apps: StateFlow<AppsUi> = _apps.asStateFlow()
+    private var appsJob: Job? = null
+
+    /** Re-checks Usage access; loads the list when it is on (again on [force], e.g. after an uninstall). */
+    fun refreshApps(force: Boolean = false) {
+        val access = AppScanner.hasUsageAccess(app)
+        _apps.update { it.copy(hasAccess = access) }
+        if (!access) return
+        if (appsJob?.isActive == true) return
+        if (!force && _apps.value.apps != null) return
+        _apps.update { it.copy(loading = true, error = null) }
+        appsJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val list = AppScanner(app).scan()
+                _apps.update { it.copy(loading = false, apps = list) }
+            } catch (e: CancellationException) {
+                _apps.update { it.copy(loading = false) }
+                throw e
+            } catch (e: Throwable) {
+                _apps.update { it.copy(loading = false, error = e.message ?: e.javaClass.simpleName) }
+            }
         }
     }
 }

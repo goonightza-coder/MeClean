@@ -7,12 +7,15 @@ import java.io.File
 
 /**
  * What the device-cleaning scan found.
- *  ORPHAN  folder left behind by an app that is (probably) no longer installed
- *  APK     installer file (.apk)
- *  TEMP    thumbnails cache folder, unfinished downloads, temporary files, old logs
- *  LARGE   one of the largest regular files on the device
+ *  ORPHAN   folder of an app that is no longer installed (checked against the full app list)
+ *  UNKNOWN  folder whose owner app is unknown and nothing inside changed for months (never pre-ticked)
+ *  APK      installer file (.apk)
+ *  TEMP     thumbnails, hidden cache folders, LOST.DIR, unfinished downloads, temp files, old logs
+ *  EMPTY    folder with no files anywhere inside (nothing to gain in bytes, just tidier)
+ *  OLD      old downloads and backup files (never pre-ticked)
+ *  LARGE    one of the largest regular files on the device (never pre-ticked)
  */
-enum class CleanKind { ORPHAN, APK, TEMP, LARGE }
+enum class CleanKind { ORPHAN, UNKNOWN, APK, TEMP, EMPTY, OLD, LARGE }
 
 data class CleanItem(
     /** [com.meclean.app.model.syntheticId] of [path]. */
@@ -68,3 +71,22 @@ fun CleanItem.toMediaImage(): MediaImage {
 }
 
 const val CLEAN_DIR_MIME = "inode/directory"
+
+/** Bytes of the pre-ticked ("แนะนำ") items; nested items are never listed twice by the scanner. */
+fun CleanResult.recommendedBytes(): Long = items.filter { it.recommended }.sumOf { it.sizeBytes }
+
+/**
+ * "คะแนนความสะอาด" 5..100: junk costs up to 70 points (12 points per GB), a nearly full storage up
+ * to 20 more (free < 10 % -> 10, free < 5 % -> 20).
+ */
+fun cleanScore(junkBytes: Long, totalBytes: Long, freeBytes: Long): Int {
+    val gb = junkBytes.coerceAtLeast(0L).toDouble() / (1024.0 * 1024.0 * 1024.0)
+    val junkPenalty = kotlin.math.min(70.0, gb * 12.0)
+    val freeRatio = if (totalBytes > 0L) freeBytes.toDouble() / totalBytes.toDouble() else 1.0
+    val fullPenalty = when {
+        freeRatio < 0.05 -> 20.0
+        freeRatio < 0.10 -> 10.0
+        else -> 0.0
+    }
+    return (100.0 - junkPenalty - fullPenalty).toInt().coerceIn(5, 100)
+}
