@@ -11,9 +11,14 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.meclean.app.MeCleanApp
+import com.meclean.app.clean.CleanItem
+import com.meclean.app.clean.CleanResult
+import com.meclean.app.clean.CleanScanner
+import com.meclean.app.clean.toMediaImage
 import com.meclean.app.data.CategoryProgress
 import com.meclean.app.data.Reminder
 import com.meclean.app.data.ScanService
+import com.meclean.app.data.formatBytes
 import com.meclean.app.data.StorageInfo
 import com.meclean.app.data.StorageSnapshot
 import com.meclean.app.data.UiSettings
@@ -29,7 +34,9 @@ import com.meclean.app.scan.MediaStoreReader
 import com.meclean.app.trash.FolderCleaner
 import com.meclean.app.trash.SystemTrash
 import com.meclean.app.trash.TrashItem
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,6 +46,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 sealed interface UiEvent {
@@ -123,6 +131,15 @@ data class LastBatch(
             if (isEmpty()) add("$count รายการ")
         }.joinToString(" ")
 }
+
+/** State of the "clean the phone" screen. */
+data class CleanUi(
+    val running: Boolean = false,
+    val done: Int = 0,
+    val total: Int = 0,
+    val result: CleanResult? = null,
+    val error: String? = null,
+)
 
 private enum class PendingAction { TRASH_SYSTEM, DELETE_ORIGINALS, UNDO_SYSTEM, RESTORE_SYSTEM, PURGE_SYSTEM }
 
@@ -822,5 +839,95 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _memory.value = repo.ignoredCount() to repo.savedBytes()
         }
         message("ล้างผลสแกนที่บันทึกไว้แล้ว")
+    }
+
+    // ---------- clean the phone ----------
+
+    private val _clean = MutableStateFlow(CleanUi())
+    val clean: StateFlow<CleanUi> = _clean.asStateFlow()
+
+    private val _cleanSelected = MutableStateFlow<Set<Long>>(emptySet())
+    val cleanSelected: StateFlow<Set<Long>> = _cleanSelected.asStateFlow()
+
+    private var cleanJob: Job? = null
+
+    /** Needs "All files access" (the UI checks first). Pre-ticks the recommended items when done. */
+    fun startCleanScan() {
+        if (cleanJob?.isActive == true) return
+        _clean.value = CleanUi(running = true)
+        cleanJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val r = CleanScanner(app).scan { d, t -> _clean.update { it.copy(done = d, total = t) } }
+                _clean.value = CleanUi(result = r)
+                _cleanSelected.value = r.items.filter { it.recommended }.map { it.id }.toSet()
+            } catch (e: CancellationException) {
+                _clean.value = CleanUi()
+                throw e
+            } catch (e: Throwable) {
+                _clean.value = CleanUi(error = e.message ?: e.javaClass.simpleName)
+            }
+        }
+    }
+
+    fun cancelCleanScan() {
+        cleanJob?.cancel()
+    }
+
+    fun toggleClean(id: Long) {
+        _cleanSelected.value = _cleanSelected.value.toMutableSet().also { if (!it.add(id)) it.remove(id) }
+    }
+
+    /** "เลือกที่แนะนำ": exactly the recommended items (installed APKs, old temp files, thumbnails). */
+    fun selectRecommendedClean() {
+        val items = _clean.value.result?.items ?: return
+        _cleanSelected.value = items.filter { it.recommended }.map { it.id }.toSet()
+    }
+
+    /** Selected cleaning items go to the MeClean file trash (30 days, restorable). */
+    fun moveCleanToTrash() {
+        if (_busy.value) return
+        val r = _clean.value.result ?: return
+        val sel = _cleanSelected.value
+        val chosen: List<CleanItem> = r.items.filter { it.id in sel }
+        // a folder that is moved takes its contents with it: drop items inside another picked folder
+        val dirs = chosen.filter { it.isDir }.map { it.path.trimEnd('/') + "/" }
+        val picked = chosen.filter { item -> dirs.none { d -> item.path.startsWith(d) && item.path.trimEnd('/') + "/" != d } }
+        if (picked.isEmpty()) return
+        _busy.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val before = StorageInfo.read(app)
+                val res = fileTrash.moveToTrash(picked.map { it.toMediaImage() })
+                if (res.failed.isNotEmpty()) message("ย้ายไม่สำเร็จ ${res.failed.size} รายการ (ไฟล์เดิมยังอยู่)")
+                if (res.moved.isNotEmpty()) {
+                    val ids = res.moved.map { it.id }.toSet()
+                    _clean.update { st -> st.copy(result = st.result?.copy(items = st.result.items.filter { it.id !in ids })) }
+                    _cleanSelected.value = _cleanSelected.value - ids
+                    _lastBatch.value = LastBatch(
+                        batchId = res.batchId,
+                        count = res.moved.size,
+                        bytes = picked.filter { it.id in ids }.sumOf { it.sizeBytes },
+                        kind = BatchKind.FILE,
+                        files = res.moved.size,
+                        spaceBefore = before,
+                        spaceAfter = StorageInfo.read(app),
+                    )
+                    refreshTrashInternal()
+                    send(UiEvent.GoDone)
+                }
+            } catch (e: Throwable) {
+                message("เกิดข้อผิดพลาด: ${e.message}")
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun clearAppCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val freed = com.meclean.app.clean.CleanTools.clearAppCache(app)
+            _clean.update { st -> st.copy(result = st.result?.copy(appCacheBytes = 0L)) }
+            message("ล้างแคชของ MeClean แล้ว ${formatBytes(freed)}")
+        }
     }
 }

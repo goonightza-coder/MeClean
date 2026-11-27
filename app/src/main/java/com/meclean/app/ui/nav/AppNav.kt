@@ -20,6 +20,7 @@ import androidx.navigation.navArgument
 import com.meclean.app.ui.MainViewModel
 import com.meclean.app.ui.Permissions
 import com.meclean.app.ui.UiEvent
+import com.meclean.app.ui.screens.CleanScreen
 import com.meclean.app.ui.screens.DoneScreen
 import com.meclean.app.ui.screens.GroupsScreen
 import com.meclean.app.ui.screens.HomeScreen
@@ -104,6 +105,15 @@ fun AppNav() {
                     if (vm.startScan(allowed)) nav.navigate("scanning")
                 },
                 onOpenScanning = { nav.navigate("scanning") },
+                onRequestPermission = { catPermLauncher.launch(Permissions.required()) },
+                onClean = { nav.navigate("clean") { launchSingleTop = true } },
+            )
+        }
+        composable("clean") {
+            CleanScreen(
+                vm = vm,
+                onTab = onTab,
+                onBack = { if (!nav.popBackStack()) nav.navigate("home") },
                 onRequestPermission = { catPermLauncher.launch(Permissions.required()) },
             )
         }

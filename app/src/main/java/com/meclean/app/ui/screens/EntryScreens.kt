@@ -28,6 +28,8 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -147,6 +149,7 @@ fun HomeScreen(
     onScan: (Set<Category>) -> Unit,
     onOpenScanning: () -> Unit,
     onRequestPermission: () -> Unit,
+    onClean: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val result by vm.result.collectAsStateWithLifecycle()
@@ -175,7 +178,7 @@ fun HomeScreen(
         // Scrolling stays as a fallback for very short screens or large system font sizes.
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val h = maxHeight
-            val ring = (h * 0.29f).coerceIn(124.dp, 200.dp)
+            val ring = (h * 0.25f).coerceIn(116.dp, 184.dp)
             val small = h < 640.dp
             Column(
                 modifier = Modifier
@@ -268,10 +271,31 @@ fun HomeScreen(
                     }
                     val last = vm.lastScanMs()
                     Text(
-                        if (last > 0) "สแกนล่าสุด ${formatDate(last)} · เปิดดูผลเดิมได้แม้ปิดแอปไปแล้ว"
-                        else "ยังไม่เคยสแกน · เลือกหมวดที่ต้องการแล้วกดสแกน",
-                        color = p.muted, fontSize = 12.sp, textAlign = TextAlign.Center,
+                        if (last > 0) "สแกนล่าสุด ${formatDate(last)} · ผลเดิมยังอยู่แม้ปิดแอป"
+                        else "ยังไม่เคยสแกน · เลือกหมวดแล้วกดสแกน",
+                        color = p.muted, fontSize = 12.sp, textAlign = TextAlign.Center, maxLines = 1,
                     )
+                    // Entry to "clean the phone" (orphans, installers, temp files, large files)
+                    val cleanShape = RoundedCornerShape(16.dp)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .clip(cleanShape)
+                            .background(p.card)
+                            .border(BorderStroke(1.dp, p.cardBorder), cleanShape)
+                            .clickable(onClick = onClean)
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Rounded.CleaningServices, contentDescription = null, tint = p.accent, modifier = Modifier.size(24.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("ทำความสะอาดเครื่อง", color = p.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Text("ไฟล์กำพร้า · ไฟล์ติดตั้ง · ไฟล์ชั่วคราว · ไฟล์ใหญ่", color = p.muted, fontSize = 11.sp, maxLines = 1)
+                        }
+                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = p.muted, modifier = Modifier.size(22.dp))
+                    }
                 }
             }
         }

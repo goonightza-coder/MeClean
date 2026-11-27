@@ -24,13 +24,18 @@ const val FILE_TRASH_ID_BASE: Long = 1L shl 50
 data class FileTrashResult(val batchId: Long, val moved: List<MediaImage>, val failed: List<MediaImage>)
 
 /**
- * Trash for documents (category FILE) on shared storage.
+ * Trash for documents (category FILE) on shared storage, and for whole folders found by the
+ * device-cleaning scan (MediaImage with path of a directory, mime "inode/directory").
  *
  * Files are moved with File.renameTo into "<storage root>/.MeCleanTrash" (same volume: instant,
  * no extra space; the folder holds a ".nomedia" file). If renameTo fails the file is copied,
  * the copy's size verified and the original deleted; if that delete fails the copy is removed
  * and the item reported as failed. An index row (SQLite "meclean_file_trash.db") is written
  * before each move, so a trashed file always has its original path recorded.
+ *
+ * Folders are moved with renameTo only (no copy fallback); their content size at trash time is
+ * stored in the index (column is_dir marks them). Permanent delete of a folder never follows
+ * symlinks and never leaves the trash dir.
  *
  * All suspend functions run on Dispatchers.IO under one Mutex and never throw.
  */
@@ -228,6 +233,11 @@ class FileTrash(context: Context) {
         val path = item.path ?: item.uri
         if (path.isEmpty() || path.startsWith("content:")) return false
         val src = File(path)
+        if (StorageWalker.isSymlink(src)) {
+            if (src.isDirectory) return false // never move a linked folder
+        } else if (src.isDirectory) {
+            return moveDirOne(item, src, dir, batchId, idx, now, scanPaths)
+        }
         if (!src.isFile) return false
         val srcCanon = StorageWalker.canonical(src) ?: return false
         val dirCanon = StorageWalker.canonical(dir) ?: return false
@@ -240,7 +250,7 @@ class FileTrash(context: Context) {
         val trashedName = uniqueTrashName(dir, batchId, idx, src.name)
         val display = item.displayName.ifEmpty { src.name }
         val mime = item.mime.ifEmpty { StorageWalker.mimeFor(StorageWalker.extensionOf(src.name)) }
-        val rowId = db.insertItem(batchId, src.absolutePath, trashedName, size, display, mime, now)
+        val rowId = db.insertItem(batchId, src.absolutePath, trashedName, size, display, mime, now, false)
         if (rowId <= 0L) return false
         val dst = File(dir, trashedName)
         if (!moveFile(src, dst)) {
@@ -253,6 +263,92 @@ class FileTrash(context: Context) {
         }
         scanPaths.add(src.absolutePath)
         return true
+    }
+
+    /**
+     * Moves folder [src] into the trash with renameTo (same volume only, no copy fallback). It must
+     * lie strictly under the storage root, be reached without symlinks, and not be the root,
+     * root/Android (only Android/media/<x> below it), a standard depth-1 folder, DCIM/Camera & co
+     * or anything in the trash. No size / mtime check: the scan size is a content total.
+     */
+    private fun moveDirOne(
+        item: MediaImage,
+        src: File,
+        dir: File,
+        batchId: Long,
+        idx: Int,
+        now: Long,
+        scanPaths: ArrayList<String>,
+    ): Boolean {
+        val root = StorageWalker.root() ?: return false
+        val rootPath = root.absolutePath
+        val rootCanon = StorageWalker.canonical(root) ?: return false
+        val dirCanon = StorageWalker.canonical(dir) ?: return false
+        val rel = relativeTo(src.absolutePath, rootPath) ?: relativeTo(src.absolutePath, rootCanon) ?: return false
+        val segs = rel.split('/')
+        for (seg in segs) if (seg.isEmpty() || seg == "." || seg == "..") return false
+        if (segs[0] == StorageWalker.TRASH_DIR_NAME) return false
+        if (segs[0].equals("Android", ignoreCase = true)) {
+            // only app folders in Android/media may go (never Android/data, Android/obb, ...)
+            if (segs.size < 3 || !segs[1].equals("media", ignoreCase = true)) return false
+        } else if (StorageWalker.isProtectedFolder(rel)) {
+            return false
+        }
+        val srcCanon = StorageWalker.canonical(src) ?: return false
+        if (srcCanon != StorageWalker.joinPath(rootCanon, rel)) return false // symlink on the way
+        if (srcCanon == dirCanon || srcCanon.startsWith("$dirCanon/")) return false
+        if (dirCanon.startsWith("$srcCanon/")) return false // would move the trash into itself
+        val size = treeSize(src).let { if (it < 0L) item.sizeBytes.coerceAtLeast(0L) else it }
+        val trashedName = uniqueTrashName(dir, batchId, idx, src.name)
+        val display = item.displayName.ifEmpty { src.name }
+        val rowId = db.insertItem(batchId, src.absolutePath, trashedName, size, display, DIR_MIME, now, true)
+        if (rowId <= 0L) return false
+        val dst = File(dir, trashedName)
+        val ok = !dst.exists() && try {
+            src.renameTo(dst)
+        } catch (e: Exception) {
+            false
+        }
+        if (!ok) {
+            try {
+                db.deleteItem(rowId)
+            } catch (e: Exception) {
+                // ignore
+            }
+            return false
+        }
+        scanPaths.add(src.absolutePath)
+        return true
+    }
+
+    /** Size of the regular files under [top], symlinks not followed; -1 when too large to count. */
+    private fun treeSize(top: File): Long {
+        var total = 0L
+        var entries = 0
+        val stack = ArrayList<File>()
+        stack.add(top)
+        while (stack.isNotEmpty()) {
+            val d = stack.removeAt(stack.size - 1)
+            val kids = StorageWalker.listChildren(d) ?: continue
+            for (k in kids) {
+                if (++entries > MAX_TREE_ENTRIES) return -1L
+                try {
+                    if (StorageWalker.isSymlink(k)) continue
+                    if (k.isDirectory) stack.add(k) else total += k.length()
+                } catch (e: Exception) {
+                    // skip
+                }
+            }
+        }
+        return total
+    }
+
+    /** Path of [path] below [base] without leading / trailing '/', or null if not strictly below. */
+    private fun relativeTo(path: String, base: String): String? {
+        val prefix = if (base.endsWith("/")) base else "$base/"
+        if (!path.startsWith(prefix)) return null
+        val rest = path.substring(prefix.length).trim('/')
+        return if (rest.isEmpty()) null else rest
     }
 
     private fun listBlocking(): List<TrashItem> {
@@ -269,7 +365,7 @@ class FileTrash(context: Context) {
                     batchId = r.batchId,
                     displayName = r.displayName,
                     relativePath = if (rootPath.isEmpty()) parent else StorageWalker.relativeDir(rootPath, parent),
-                    mime = r.mime,
+                    mime = if (r.isDir) DIR_MIME else r.mime,
                     sizeBytes = r.sizeBytes,
                     trashedAtMs = r.trashedAtMs,
                     dateTakenMs = 0L,
@@ -311,21 +407,36 @@ class FileTrash(context: Context) {
         if (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) return false
         val target: File
         if (original.exists()) {
-            target = restoredName(original) ?: return false
+            target = restoredName(original, r.isDir) ?: return false
         } else {
             target = original
         }
-        if (!moveFile(src, target)) return false
+        if (r.isDir) {
+            // folders: rename only (never copied); the trashed entry must be a real folder
+            if (StorageWalker.isSymlink(src) || !src.isDirectory) return false
+            if (target.exists()) return false
+            val ok = try {
+                src.renameTo(target)
+            } catch (e: Exception) {
+                false
+            }
+            if (!ok) return false
+        } else if (!moveFile(src, target)) {
+            return false
+        }
         db.deleteItem(r.id)
         scanPaths.add(target.absolutePath)
         return true
     }
 
-    /** "name (restored).ext", then "name (restored 2).ext", ... Null if all are taken. */
-    private fun restoredName(original: File): File? {
+    /**
+     * "name (restored).ext", then "name (restored 2).ext", ... Folders: "name (restored)" (no
+     * extension split). Null if all are taken.
+     */
+    private fun restoredName(original: File, isDir: Boolean = false): File? {
         val parent = original.parentFile ?: return null
         val name = original.name
-        val dot = name.lastIndexOf('.')
+        val dot = if (isDir) -1 else name.lastIndexOf('.')
         val base = if (dot > 0) name.substring(0, dot) else name
         val ext = if (dot > 0) name.substring(dot) else ""
         for (k in 1..999) {
@@ -343,7 +454,12 @@ class FileTrash(context: Context) {
         for (r in rows) {
             try {
                 val f = File(dir, r.trashedName)
-                if (!f.exists() || f.delete() || !f.exists()) {
+                val gone = if (r.isDir && f.exists()) {
+                    deleteTreeInTrash(f, dir) || !f.exists()
+                } else {
+                    !f.exists() || f.delete() || !f.exists()
+                }
+                if (gone) {
                     db.deleteItem(r.id)
                     n++
                 }
@@ -352,6 +468,53 @@ class FileTrash(context: Context) {
             }
         }
         return n
+    }
+
+    /**
+     * Deletes trashed folder [top] and everything in it. Symlinks are deleted as links (targets
+     * untouched); every folder entered must be reached without a symlink and lie inside [trashDir].
+     * Returns true when [top] is gone.
+     */
+    private fun deleteTreeInTrash(top: File, trashDir: File): Boolean {
+        val trashCanon = StorageWalker.canonical(trashDir) ?: return false
+        if (StorageWalker.isSymlink(top)) return top.delete() || !top.exists()
+        val topCanon = StorageWalker.canonical(top) ?: return false
+        if (topCanon != StorageWalker.joinPath(trashCanon, top.name)) return false
+        val dirs = ArrayList<File>() // pre-order: parents before children
+        val stack = ArrayList<Pair<File, String>>()
+        stack.add(top to topCanon)
+        var entries = 0
+        while (stack.isNotEmpty()) {
+            val (d, dCanon) = stack.removeAt(stack.size - 1)
+            if (!dCanon.startsWith("$trashCanon/")) return false
+            dirs.add(d)
+            val kids = StorageWalker.listChildren(d) ?: continue
+            for (k in kids) {
+                if (++entries > MAX_TREE_ENTRIES * 4) return false
+                try {
+                    if (StorageWalker.isSymlink(k)) {
+                        k.delete()
+                    } else if (k.isDirectory) {
+                        val kc = StorageWalker.realChildDirCanonical(k, dCanon)
+                        if (kc != null && kc.startsWith("$trashCanon/")) stack.add(k to kc)
+                    } else {
+                        k.delete()
+                    }
+                } catch (e: Exception) {
+                    // the final delete reports failure
+                }
+            }
+        }
+        var i = dirs.size - 1
+        while (i >= 0) {
+            try {
+                dirs[i].delete()
+            } catch (e: Exception) {
+                // not empty / no permission
+            }
+            i--
+        }
+        return !top.exists()
     }
 
     /** Rename, else copy + verify size + delete source. Never leaves two copies behind. */
@@ -459,6 +622,7 @@ class FileTrash(context: Context) {
         val displayName: String,
         val mime: String,
         val trashedAtMs: Long,
+        val isDir: Boolean,
     )
 
     private class Db(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
@@ -478,17 +642,36 @@ class FileTrash(context: Context) {
                     "$I_SIZE INTEGER NOT NULL DEFAULT 0, " +
                     "$I_NAME TEXT NOT NULL, " +
                     "$I_MIME TEXT NOT NULL, " +
-                    "$I_TRASHED_AT INTEGER NOT NULL DEFAULT 0)"
+                    "$I_TRASHED_AT INTEGER NOT NULL DEFAULT 0, " +
+                    "$I_IS_DIR INTEGER NOT NULL DEFAULT 0)"
             )
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_file_items_batch ON $T_ITEMS($I_BATCH)")
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
             onCreate(db)
+            // v2: is_dir column (existing rows are files)
+            if (!hasColumn(db, T_ITEMS, I_IS_DIR)) {
+                db.execSQL("ALTER TABLE $T_ITEMS ADD COLUMN $I_IS_DIR INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        private fun hasColumn(db: SQLiteDatabase, table: String, column: String): Boolean {
+            db.rawQuery("PRAGMA table_info($table)", null).use { c ->
+                val idx = c.getColumnIndex("name")
+                if (idx < 0) return false
+                while (c.moveToNext()) {
+                    if (column.equals(c.getString(idx), ignoreCase = true)) return true
+                }
+            }
+            return false
         }
 
         override fun onDowngrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
             onCreate(db)
+            if (!hasColumn(db, T_ITEMS, I_IS_DIR)) {
+                db.execSQL("ALTER TABLE $T_ITEMS ADD COLUMN $I_IS_DIR INTEGER NOT NULL DEFAULT 0")
+            }
         }
 
         fun insertBatch(createdAtMs: Long): Long {
@@ -524,6 +707,7 @@ class FileTrash(context: Context) {
             displayName: String,
             mime: String,
             trashedAtMs: Long,
+            isDir: Boolean,
         ): Long {
             val cv = ContentValues()
             cv.put(I_BATCH, batchId)
@@ -533,6 +717,7 @@ class FileTrash(context: Context) {
             cv.put(I_NAME, displayName)
             cv.put(I_MIME, mime)
             cv.put(I_TRASHED_AT, trashedAtMs)
+            cv.put(I_IS_DIR, if (isDir) 1 else 0)
             return writableDatabase.insert(T_ITEMS, null, cv)
         }
 
@@ -571,11 +756,12 @@ class FileTrash(context: Context) {
             displayName = c.getString(5) ?: "",
             mime = c.getString(6) ?: "application/octet-stream",
             trashedAtMs = c.getLong(7),
+            isDir = c.getInt(8) != 0,
         )
 
         companion object {
             const val DB_NAME = "meclean_file_trash.db"
-            const val DB_VERSION = 1
+            const val DB_VERSION = 2
             const val T_BATCHES = "batches"
             const val B_ID = "_id"
             const val B_CREATED = "created_ms"
@@ -588,8 +774,9 @@ class FileTrash(context: Context) {
             const val I_NAME = "display_name"
             const val I_MIME = "mime"
             const val I_TRASHED_AT = "trashed_at_ms"
+            const val I_IS_DIR = "is_dir"
             const val MAX_ARGS = 500
-            val COLUMNS = arrayOf(I_ID, I_BATCH, I_ORIG, I_TRASHED_NAME, I_SIZE, I_NAME, I_MIME, I_TRASHED_AT)
+            val COLUMNS = arrayOf(I_ID, I_BATCH, I_ORIG, I_TRASHED_NAME, I_SIZE, I_NAME, I_MIME, I_TRASHED_AT, I_IS_DIR)
         }
     }
 
@@ -597,5 +784,7 @@ class FileTrash(context: Context) {
         const val DAY_MS = 86_400_000L
         const val COPY_BUFFER = 64 * 1024
         const val MAX_NAME_BYTES = 150
+        const val MAX_TREE_ENTRIES = 500_000
+        const val DIR_MIME = "inode/directory"
     }
 }
