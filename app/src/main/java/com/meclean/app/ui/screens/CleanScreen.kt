@@ -234,9 +234,14 @@ fun CleanScreen(
                             )
                         }
                         Spacer(Modifier.height(10.dp))
-                        if (st.total > 0) {
+                        // Read once here: the lambda below runs later (draw / accessibility), when the
+                        // state may already be reset to 0/0 -> NaN, which crashes the app.
+                        val total = st.total
+                        val fraction = if (total > 0) (st.done.toFloat() / total.toFloat()) else 0f
+                        val safe = if (fraction.isNaN()) 0f else fraction.coerceIn(0f, 1f)
+                        if (total > 0) {
                             LinearProgressIndicator(
-                                progress = { (st.done.toFloat() / st.total).coerceIn(0f, 1f) },
+                                progress = { safe },
                                 modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
                                 color = p.accent,
                                 trackColor = p.track,
