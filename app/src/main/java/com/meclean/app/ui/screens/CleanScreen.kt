@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.meclean.app.clean.CleanItem
 import com.meclean.app.clean.CleanKind
+import com.meclean.app.clean.pickedItems
 import com.meclean.app.clean.recommendedBytes
 import com.meclean.app.data.formatBytes
 import com.meclean.app.ui.GlassCard
@@ -83,11 +84,11 @@ fun CleanKind.title(): String = when (this) {
 }
 
 private fun CleanKind.note(): String = when (this) {
-    CleanKind.ORPHAN -> "เลือกให้ · ตรวจกับรายชื่อแอปทั้งหมดในเครื่องแล้ว"
+    CleanKind.ORPHAN -> "เลือกให้เฉพาะโฟลเดอร์ที่ไม่มีรูป วิดีโอ หรือเอกสาร · ตรวจกับรายชื่อแอปทั้งหมดแล้ว"
     CleanKind.UNKNOWN -> "ไม่เลือกให้ · ไม่มีอะไรเปลี่ยนมา 6 เดือน อาจเป็นข้อมูลของคุณ ตรวจก่อนลบ"
     CleanKind.APK -> "เลือกให้เฉพาะแอปที่ติดตั้งรุ่นเดียวกันหรือใหม่กว่าแล้ว"
-    CleanKind.TEMP -> "เลือกให้ · .thumbnails แคชที่ซ่อน LOST.DIR .tmp log ดาวน์โหลดไม่ครบ"
-    CleanKind.EMPTY -> "เลือกให้ · ไม่มีไฟล์ข้างใน ไม่ได้พื้นที่คืนแต่เครื่องเป็นระเบียบ"
+    CleanKind.TEMP -> "เลือกให้ · ลบถาวรทันที (สร้างใหม่ได้) ยกเว้น LOST.DIR ที่เข้าถังขยะ"
+    CleanKind.EMPTY -> "เลือกให้ · ไม่มีไฟล์ข้างใน ลบถาวรทันที เครื่องเป็นระเบียบ"
     CleanKind.OLD -> "ไม่เลือกให้ · ดาวน์โหลดเก่ากว่า 3 เดือน และไฟล์ .bak .old"
     CleanKind.LARGE -> "ไม่เลือกให้ · 50 ไฟล์ที่ใหญ่ที่สุด ดูแล้วเลือกเอง"
 }
@@ -183,8 +184,7 @@ fun CleanScreen(
     val recBytes = result?.recommendedBytes() ?: 0L
     val recIds = items.filter { it.recommended }.map { it.id }.toSet()
     // a ticked folder already contains ticked items inside it: count each byte once
-    val tickedDirs = items.filter { it.id in sel && it.isDir }.map { it.path.trimEnd('/') + "/" }
-    val selectedItems = items.filter { it.id in sel && tickedDirs.none { d -> it.path.startsWith(d) && it.path.trimEnd('/') + "/" != d } }
+    val selectedItems = remember(items, sel) { pickedItems(items, sel) }
     val selectedBytes = selectedItems.sumOf { it.sizeBytes }
     val onlyRecommended = sel == recIds
 
@@ -276,9 +276,9 @@ fun CleanScreen(
                                         if (recBytes > 0) "ขยะสะสม ${formatBytes(recBytes)}" else "เครื่องสะอาดดีแล้ว",
                                         color = p.text, fontSize = 15.sp, fontWeight = FontWeight.Bold,
                                     )
-                                    if (storage.totalBytes > 0 && recBytes > 0) {
+                                    if (recBytes > 0) {
                                         Text(
-                                            "ล้างแล้วพื้นที่ว่างจะเป็น ${formatBytes(storage.freeBytes + recBytes)}",
+                                            "แคชและไฟล์ชั่วคราวลบถาวรทันที ที่เหลือเข้าถังขยะ 30 วัน",
                                             color = p.muted, fontSize = 12.sp,
                                         )
                                     }
@@ -371,7 +371,7 @@ fun CleanScreen(
                     }
                     item(key = "limits") {
                         Text(
-                            "ทุกอย่างเข้าถังขยะ กู้คืนได้ 30 วัน · Android/data และ Android/obb สแกนไม่ได้ (ข้อจำกัดของ Android)",
+                            "แคช ไฟล์ชั่วคราว และโฟลเดอร์ว่างลบถาวร · อย่างอื่นเข้าถังขยะ กู้คืนได้ 30 วัน · Android/data และ Android/obb สแกนไม่ได้ (ข้อจำกัดของ Android)",
                             color = p.muted, fontSize = 11.sp, textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                         )
@@ -459,6 +459,7 @@ fun CleanSectionScreen(vm: MainViewModel, kind: CleanKind, onTab: (String) -> Un
     val list = st.result?.items?.filter { it.kind == kind } ?: emptyList()
     val picked = list.filter { it.id in sel }
     val allOn = list.isNotEmpty() && picked.size == list.size
+    val instant = kind == CleanKind.TEMP || kind == CleanKind.EMPTY
 
     TabScaffold(currentRoute = "home", onTab = onTab) {
         Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
@@ -492,7 +493,7 @@ fun CleanSectionScreen(vm: MainViewModel, kind: CleanKind, onTab: (String) -> Un
                 }
                 item(key = "foot") {
                     Text(
-                        "ย้ายเข้าถังขยะ กู้คืนได้ 30 วัน",
+                        if (instant) "ลบถาวร (สร้างใหม่ได้เอง) · LOST.DIR เข้าถังขยะ" else "ย้ายเข้าถังขยะ กู้คืนได้ 30 วัน",
                         color = p.muted, fontSize = 11.sp, textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth().padding(4.dp),
                     )
@@ -509,7 +510,12 @@ fun CleanSectionScreen(vm: MainViewModel, kind: CleanKind, onTab: (String) -> Un
                     enabled = list.isNotEmpty(),
                 )
                 PrimaryButton(
-                    if (picked.isEmpty()) "ย้ายเข้าถังขยะ" else "ย้ายเข้าถังขยะ (${picked.size})",
+                    when {
+                        instant && picked.isEmpty() -> "ล้าง"
+                        instant -> "ล้าง (${picked.size})"
+                        picked.isEmpty() -> "ย้ายเข้าถังขยะ"
+                        else -> "ย้ายเข้าถังขยะ (${picked.size})"
+                    },
                     onClick = { vm.moveCleanToTrash(kind) },
                     modifier = Modifier.weight(1.3f).height(50.dp),
                     enabled = picked.isNotEmpty() && !busy,
@@ -622,7 +628,7 @@ fun CleanDoneScreen(vm: MainViewModel, onTab: (String) -> Unit, onHome: () -> Un
                 Text("→", color = p.accent, fontSize = 24.sp)
                 ScoreRing(d.scoreAfter, "คะแนนความสะอาด", 146.dp)
             }
-            Text("+${formatBytes(d.bytes)}", color = p.accent, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+            Text("+${formatBytes(d.deletedBytes)}", color = p.accent, fontSize = 30.sp, fontWeight = FontWeight.Bold)
             Text(
                 "พื้นที่ว่าง ${formatBytes(d.spaceBefore.freeBytes)} → ${formatBytes(d.spaceAfter.freeBytes)}",
                 color = p.muted, fontSize = 13.sp,
@@ -635,7 +641,25 @@ fun CleanDoneScreen(vm: MainViewModel, onTab: (String) -> Unit, onHome: () -> Un
                     }
                 }
             }
-            Text("ทุกอย่างอยู่ในถังขยะ กู้คืนได้ภายใน 30 วัน", color = p.muted, fontSize = 12.sp, textAlign = TextAlign.Center)
+            if (d.trashedBytes > 0L) {
+                GlassCard(Modifier.fillMaxWidth(), padding = 14.dp) {
+                    Text("อยู่ในถังขยะ ${formatBytes(d.trashedBytes)}", color = p.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "กู้คืนได้ 30 วัน · พื้นที่ส่วนนี้จะได้คืนเมื่อลบถาวร",
+                        color = p.muted, fontSize = 12.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlineButton(
+                        "ลบถาวรเลย · ได้คืน ${formatBytes(d.trashedBytes)}",
+                        onClick = { vm.purgeCleanBatch() },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        enabled = !busy,
+                        danger = true,
+                    )
+                }
+            } else {
+                Text("แคชและไฟล์ชั่วคราวลบถาวรแล้ว", color = p.muted, fontSize = 12.sp, textAlign = TextAlign.Center)
+            }
             val list = apps.apps
             if (list != null) {
                 val idle = list.filter { System.currentTimeMillis() - it.lastUsedMs > IDLE_MS }
@@ -647,8 +671,8 @@ fun CleanDoneScreen(vm: MainViewModel, onTab: (String) -> Unit, onHome: () -> Un
             }
             PrimaryButton("กลับหน้าหลัก", onClick = onHome, modifier = Modifier.fillMaxWidth().height(52.dp))
             val b = last
-            if (b != null && b.canUndo) {
-                OutlineButton("เลิกทำ (กู้คืนทั้งหมด)", onClick = { vm.undoLast() }, modifier = Modifier.fillMaxWidth().height(48.dp), enabled = !busy)
+            if (b != null && b.canUndo && d.batchId != 0L && b.batchId == d.batchId) {
+                OutlineButton("เลิกทำ (กู้คืนส่วนที่อยู่ในถังขยะ)", onClick = { vm.undoLast() }, modifier = Modifier.fillMaxWidth().height(48.dp), enabled = !busy)
             } else if (b != null && b.undone) {
                 Text("กู้คืนแล้ว", color = p.muted, fontSize = 13.sp)
             }

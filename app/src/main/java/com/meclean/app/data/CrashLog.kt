@@ -72,7 +72,7 @@ object CrashLog {
         if (Build.VERSION.SDK_INT < 30) return
         try {
             val am = context.getSystemService(ActivityManager::class.java) ?: return
-            val last = am.getHistoricalProcessExitReasons(context.packageName, 0, 1).firstOrNull() ?: return
+            val last = am.getHistoricalProcessExitReasons(context.packageName, 0, 8).maxByOrNull { it.timestamp } ?: return
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                 .putLong(KEY_SEEN_EXIT, last.timestamp).apply()
         } catch (e: Exception) {
@@ -80,36 +80,65 @@ object CrashLog {
         }
     }
 
-    /** Android 11+: a crash / native crash of the previous process that was not shown yet. */
+    /** Android 11+: the newest crash / native crash / ANR of an earlier process not shown yet. */
     private fun exitReport(context: Context): String? {
         if (Build.VERSION.SDK_INT < 30) return null
         return try {
             val am = context.getSystemService(ActivityManager::class.java) ?: return null
-            val info = am.getHistoricalProcessExitReasons(context.packageName, 0, 1).firstOrNull() ?: return null
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            if (info.timestamp <= prefs.getLong(KEY_SEEN_EXIT, 0L)) return null
-            prefs.edit().putLong(KEY_SEEN_EXIT, info.timestamp).apply()
+            val seen = prefs.getLong(KEY_SEEN_EXIT, 0L)
+            val all = am.getHistoricalProcessExitReasons(context.packageName, 0, 8)
+            val newest = all.maxOfOrNull { it.timestamp } ?: return null
+            if (newest > seen) prefs.edit().putLong(KEY_SEEN_EXIT, newest).apply()
+            // background kills by the system (low memory etc.) are normal and not reported
+            val info = all.filter {
+                it.timestamp > seen && (
+                    it.reason == ApplicationExitInfo.REASON_CRASH ||
+                        it.reason == ApplicationExitInfo.REASON_CRASH_NATIVE ||
+                        it.reason == ApplicationExitInfo.REASON_ANR
+                    )
+            }.maxByOrNull { it.timestamp } ?: return null
             val kind = when (info.reason) {
                 ApplicationExitInfo.REASON_CRASH -> "crash"
                 ApplicationExitInfo.REASON_CRASH_NATIVE -> "native crash"
-                ApplicationExitInfo.REASON_ANR -> "ANR (ค้าง)"
-                ApplicationExitInfo.REASON_LOW_MEMORY -> "หน่วยความจำไม่พอ"
-                else -> return null
+                else -> "ANR (ค้าง)"
             }
-            // native crashes give a binary tombstone: only the ANR trace is text
-            val trace = if (info.reason == ApplicationExitInfo.REASON_ANR) {
-                try {
-                    info.traceInputStream?.use { it.readBytes().decodeToString().take(MAX_CHARS) } ?: ""
-                } catch (e: Exception) {
-                    ""
+            val trace = try {
+                when {
+                    info.reason == ApplicationExitInfo.REASON_ANR ->
+                        info.traceInputStream?.use { it.readBytes().decodeToString().take(MAX_CHARS) } ?: ""
+                    // API 31+: a binary tombstone; its readable strings name the library / function
+                    info.reason == ApplicationExitInfo.REASON_CRASH_NATIVE && Build.VERSION.SDK_INT >= 31 ->
+                        info.traceInputStream?.use { printable(it.readBytes()) } ?: ""
+                    else -> ""
                 }
-            } else {
+            } catch (e: Exception) {
                 ""
             }
+            val apk = com.meclean.app.clean.ApkProbe.crashedPath(context)
             val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(info.timestamp))
-            header(context) + "exit: $kind · $time\n" + (info.description ?: "") + "\n" + trace
+            header(context) + "exit: $kind · $time\n" + (info.description ?: "") + "\n" +
+                (if (apk != null) "apk: $apk\n" else "") + trace
         } catch (e: Exception) {
             null
         }
+    }
+
+    /** Runs of 6+ printable ASCII characters, one per line, capped. */
+    private fun printable(bytes: ByteArray): String {
+        val out = StringBuilder()
+        val run = StringBuilder()
+        for (b in bytes) {
+            val c = b.toInt() and 0xFF
+            if (c in 0x20..0x7E) {
+                run.append(c.toChar())
+            } else {
+                if (run.length >= 6) out.append(run).append('\n')
+                run.setLength(0)
+                if (out.length > MAX_CHARS) break
+            }
+        }
+        if (run.length >= 6) out.append(run)
+        return out.toString().take(MAX_CHARS)
     }
 }

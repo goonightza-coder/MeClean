@@ -57,6 +57,8 @@ class CleanScanner(context: Context) {
     ) {
         var bytes = 0L
         var newestMs = 0L
+        /** Photos, videos, music, documents, archives or chat backups inside: never pre-ticked. */
+        var hasUserFiles = false
     }
 
     private class Large(
@@ -114,6 +116,7 @@ class CleanScanner(context: Context) {
     }
 
     suspend fun scan(onProgress: (done: Int, total: Int) -> Unit): CleanResult = withContext(Dispatchers.IO) {
+        ApkProbe.recover(appContext) // an APK that crashed the last scan is never parsed again
         val installed = installedPackages()
         val full = (Build.VERSION.SDK_INT < 30 || hasQueryAllPackages()) && installed.size >= MIN_VISIBLE_APPS
         val root = StorageWalker.root()
@@ -190,7 +193,7 @@ class CleanScanner(context: Context) {
             return
         }
         if (name.equals(LOST_DIR, ignoreCase = true)) {
-            reportWholeDir(run, dir, a, "", 1, null, "ชิ้นส่วนไฟล์ที่ระบบกู้มา")
+            reportWholeDir(run, dir, a, "", 1, null, "ชิ้นส่วนไฟล์ที่ระบบกู้มา", regenerable = false)
             return
         }
         val orphan = topLevelOrphan(run, dir, name)
@@ -338,10 +341,13 @@ class CleanScanner(context: Context) {
         depth: Int,
         owner: Orphan?,
         info: String,
+        regenerable: Boolean = true,
     ) {
         val size = treeSize(dir, depth)
         if (owner != null) {
             owner.bytes += size
+            val m = a.lastModifiedTime().toMillis()
+            if (size > 0L && m > owner.newestMs) owner.newestMs = m
             if (owner.recommended) return // goes with the leftover folder
         }
         if (size <= 0L) return
@@ -358,6 +364,7 @@ class CleanScanner(context: Context) {
                 isDir = true,
                 info = info,
                 recommended = true,
+                regenerable = regenerable,
             )
         )
     }
@@ -365,20 +372,21 @@ class CleanScanner(context: Context) {
     private fun handleFile(run: Run, file: File, a: BasicFileAttributes, parentRel: String, owner: Orphan?) {
         val size = a.size()
         val mtimeMs = a.lastModifiedTime().toMillis()
+        val name = file.name
+        val ext = StorageWalker.extensionOf(name)
         if (owner != null) {
             owner.bytes += size
             if (mtimeMs > owner.newestMs) owner.newestMs = mtimeMs
+            if (ext in USER_EXTS || ext.startsWith("crypt")) owner.hasUserFiles = true
         }
-        val name = file.name
         // Android 11+ system trash (".trashed-") and downloads still being written (".pending-"):
         // never offer them, moving them would break the system trash / the download.
         if (name.startsWith(".trashed-") || name.startsWith(".pending-")) return
         val absorbed = owner?.recommended == true
-        val ext = StorageWalker.extensionOf(name)
         val age = run.nowMs - mtimeMs
         when {
             ext == "apk" -> {
-                if (size > 0L && !absorbed) run.apks.add(apkItem(file, parentRel, size, mtimeMs))
+                if (size > 0L && !absorbed) run.apks.add(apkItem(run, file, parentRel, size, mtimeMs))
                 return
             }
             ext in DOWNLOAD_EXTS || ext in TEMP_EXTS -> {
@@ -390,14 +398,14 @@ class CleanScanner(context: Context) {
                             CleanKind.TEMP, file, parentRel, size, mtimeMs,
                             info = if (old) base else "$base · อาจกำลังดาวน์โหลด",
                             recommended = old,
-                        )
+                        ).copy(regenerable = old)
                     )
                 }
                 return
             }
             ext == "log" && age > LOG_AGE_MS -> {
                 if (size > 0L && !absorbed) {
-                    run.temps.add(fileItem(CleanKind.TEMP, file, parentRel, size, mtimeMs, "ไฟล์บันทึก (log)", true))
+                    run.temps.add(fileItem(CleanKind.TEMP, file, parentRel, size, mtimeMs, "ไฟล์บันทึก (log)", true).copy(regenerable = true))
                 }
                 return
             }
@@ -577,13 +585,28 @@ class CleanScanner(context: Context) {
         null
     }
 
-    private fun apkItem(file: File, parentRel: String, size: Long, mtimeMs: Long): CleanItem {
-        val info = archiveInfo(file.absolutePath)
+    private fun apkItem(run: Run, file: File, parentRel: String, size: Long, mtimeMs: Long): CleanItem {
+        val path = file.absolutePath
+        // Parsing an APK runs native code; a broken / half-written file can kill the whole app.
+        // Skip files still being written and files that crashed a previous scan (ApkProbe).
+        if (run.nowMs - mtimeMs < APK_SETTLE_MS || ApkProbe.isBad(appContext, path)) {
+            return fileItem(CleanKind.APK, file, parentRel, size, mtimeMs, "ไฟล์ติดตั้ง (อ่านข้อมูลไม่ได้)", false)
+        }
+        ApkProbe.begin(appContext, path)
+        val info = try {
+            archiveInfo(path)
+        } finally {
+            ApkProbe.end(appContext)
+        }
         val pkg = info?.packageName
         if (info == null || pkg.isNullOrEmpty()) {
             return fileItem(CleanKind.APK, file, parentRel, size, mtimeMs, "ไฟล์ติดตั้งเสีย", false)
         }
-        val installedPkg = installedInfo(pkg)
+        // an app removed with "keep data" is not installed: its APK may be the only copy
+        val installedPkg = installedInfo(pkg)?.takeIf {
+            val ai = it.applicationInfo
+            ai != null && (ai.flags and android.content.pm.ApplicationInfo.FLAG_INSTALLED) != 0
+        }
         val (text, rec) = when {
             installedPkg == null -> "ยังไม่ได้ติดตั้ง" to false
             versionOf(installedPkg) >= versionOf(info) -> "ติดตั้งแล้ว (รุ่นเดียวกันหรือใหม่กว่า)" to true
@@ -623,16 +646,19 @@ class CleanScanner(context: Context) {
         val takenDirs = ArrayList<String>() // pre-ticked leftover folders: nothing inside is listed again
         for (o in run.orphans) {
             if (o.bytes <= 0L) continue // empty: reported as an empty folder instead
-            if (o.kind == CleanKind.UNKNOWN && run.nowMs - o.newestMs < UNKNOWN_IDLE_MS) continue
+            if (o.kind == CleanKind.UNKNOWN && (o.newestMs <= 0L || run.nowMs - o.newestMs < UNKNOWN_IDLE_MS)) continue
             val path = o.dir.absolutePath
             val mtime = try {
                 o.dir.lastModified()
             } catch (e: Exception) {
                 0L
             }
+            // pre-ticked only when the app list is complete AND nothing personal is inside
+            val rec = o.recommended && !o.hasUserFiles
             val info = when {
                 o.kind == CleanKind.UNKNOWN -> "ไม่มีอะไรเปลี่ยนตั้งแต่ ${dateText(run, o.newestMs)} · ตรวจก่อนลบ"
                 !run.fullVisibility -> "อาจไม่มีแอป ${o.label} ในเครื่องแล้ว · ตรวจก่อนลบ"
+                o.hasUserFiles -> "${if (o.label != o.packageName) o.label else "แอปนี้"} ถูกลบไปแล้ว · มีรูป/วิดีโอ/เอกสารข้างใน ตรวจก่อนลบ"
                 o.label != o.packageName -> "${o.label} ถูกลบไปแล้ว"
                 else -> "ไม่พบแอปนี้ในเครื่องแล้ว"
             }
@@ -648,19 +674,34 @@ class CleanScanner(context: Context) {
                     dateModifiedSec = mtime / 1000L,
                     isDir = true,
                     info = info,
-                    recommended = o.recommended,
+                    recommended = rec,
                     packageName = o.packageName,
                 )
             )
         }
         // empty folders: only the topmost one of an empty subtree, untouched for a day
         val emptyItems = ArrayList<CleanItem>()
+        // a folder is listed when its whole subtree is empty, it is old enough and not inside a
+        // pre-ticked leftover folder; then its empty sub-folders are not listed again
+        fun eligible(path: String): Boolean {
+            val c = run.emptyCands[path] ?: return false
+            if (path in run.hasContent) return false
+            if (run.nowMs - c.mtimeMs < DAY_MS) return false
+            if (takenDirs.any { path.startsWith(it) }) return false
+            return true
+        }
         for ((path, c) in run.emptyCands) {
-            if (path in run.hasContent) continue
-            val parent = path.substringBeforeLast('/', "")
-            if (parent in run.emptyCands && parent !in run.hasContent) continue
-            if (run.nowMs - c.mtimeMs < DAY_MS) continue
-            if (takenDirs.any { path.startsWith(it) }) continue
+            if (!eligible(path)) continue
+            var parent = path.substringBeforeLast('/', "")
+            var covered = false
+            while (parent.length > run.rootPath.length) {
+                if (eligible(parent)) {
+                    covered = true
+                    break
+                }
+                parent = parent.substringBeforeLast('/', "")
+            }
+            if (covered) continue
             emptyItems.add(
                 CleanItem(
                     id = syntheticId(path),
@@ -673,6 +714,7 @@ class CleanScanner(context: Context) {
                     isDir = true,
                     info = c.parentRel.trimEnd('/').ifEmpty { "/" },
                     recommended = true,
+                    regenerable = true,
                 )
             )
         }
@@ -722,6 +764,7 @@ class CleanScanner(context: Context) {
         const val OLD_DOWNLOAD_AGE_MS = 90L * DAY_MS
         const val OLD_DOWNLOAD_MIN_BYTES = 1L * 1024L * 1024L
         const val UNKNOWN_IDLE_MS = 180L * DAY_MS
+        const val APK_SETTLE_MS = 60_000L
         const val LARGE_MIN_BYTES = 50L * 1024L * 1024L
         const val MAX_LARGE = 50
         const val MAX_EMPTY = 500
@@ -737,6 +780,14 @@ class CleanScanner(context: Context) {
         val DOWNLOAD_EXTS = setOf("crdownload", "part", "partial", "download")
         val TEMP_EXTS = setOf("tmp", "temp")
         val BACKUP_EXTS = setOf("bak", "old")
+        /** Personal content: a leftover folder holding any of these is never pre-ticked. */
+        val USER_EXTS = setOf(
+            "jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "bmp", "dng", "raw",
+            "mp4", "mkv", "mov", "3gp", "avi", "webm", "m4v",
+            "mp3", "m4a", "aac", "opus", "ogg", "wav", "flac", "amr",
+            "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv", "rtf", "odt", "epub",
+            "zip", "rar", "7z", "db", "vcf", "json", "xml", "key", "kdbx",
+        )
         val CACHE_DIR_NAMES = setOf(".cache", "cache", ".caches", "caches", ".tmp", "tmp", ".temp", "temp")
 
         /** Top-level folders that belong to the system / phone maker: never listed. */
@@ -899,6 +950,37 @@ object CleanTools {
             }
         }
         return freed
+    }
+
+    /**
+     * Deletes a regenerable cleaning item for good (cache / temp / log / empty folder). Only paths
+     * strictly under the storage root, reached without symlinks, never a protected folder or the
+     * trash. An "empty" folder that got files since the scan is left alone. Returns the bytes
+     * freed, or -1 when nothing was deleted.
+     */
+    fun deleteRegenerable(item: CleanItem): Long {
+        try {
+            val root = StorageWalker.root() ?: return -1L
+            val rootCanon = StorageWalker.canonical(root) ?: return -1L
+            val f = File(item.path)
+            if (StorageWalker.isSymlink(f) || !f.exists()) return -1L
+            val canon = StorageWalker.canonical(f) ?: return -1L
+            if (!canon.startsWith("$rootCanon/")) return -1L
+            val rel = canon.removePrefix("$rootCanon/")
+            val segs = rel.split('/')
+            if (segs.any { it.isEmpty() || it == "." || it == ".." }) return -1L
+            if (segs[0] == StorageWalker.TRASH_DIR_NAME) return -1L
+            if (segs[0].equals("Android", ignoreCase = true) &&
+                (segs.size < 3 || !segs[1].equals("media", ignoreCase = true))
+            ) return -1L
+            if (item.isDir && !segs[0].equals("Android", ignoreCase = true) && StorageWalker.isProtectedFolder(rel)) return -1L
+            if (item.kind == CleanKind.EMPTY && hasAnyFile(f)) return -1L
+            if (!item.isDir && !f.isFile) return -1L
+            val freed = deleteTree(f)
+            return if (f.exists()) (if (freed > 0L) freed else -1L) else freed
+        } catch (e: Exception) {
+            return -1L
+        }
     }
 
     /** Deletes [top] (file, link or directory tree); returns bytes of the regular files deleted. */

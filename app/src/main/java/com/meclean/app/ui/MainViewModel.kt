@@ -152,10 +152,17 @@ data class AppsUi(
 data class CleanDone(
     val scoreBefore: Int,
     val scoreAfter: Int,
+    /** Bytes of everything cleaned (deleted + moved to the trash). */
     val bytes: Long,
     val spaceBefore: StorageSnapshot,
     val spaceAfter: StorageSnapshot,
     val lines: List<Triple<CleanKind, Int, Long>>,
+    /** Cache / temp deleted for good (space already back). */
+    val deletedBytes: Long = 0L,
+    /** Moved to the trash: the space comes back when the trash is emptied. */
+    val trashedBytes: Long = 0L,
+    /** Trash batch of [trashedBytes] (0 = none). */
+    val batchId: Long = 0L,
 )
 
 /** Last device-cleaning numbers for the home row (score -1 = never scanned). */
@@ -743,6 +750,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val n = if (b.kind == BatchKind.FILE) fileTrash.undo(b.batchId) else trash.undo(b.batchId)
                 _lastBatch.value = b.copy(undone = true)
                 refreshTrashInternal()
+                // undoing a device clean: the summary is stale and the files are back, scan again
+                val cd = _cleanDone.value
+                if (cd != null && cd.batchId == b.batchId) {
+                    _cleanDone.value = cd.copy(trashedBytes = 0L, batchId = 0L)
+                    startCleanScan()
+                }
                 message("กู้คืนแล้ว $n รายการ (สแกนใหม่เพื่อให้แสดงในรายการ)")
             } catch (e: Throwable) {
                 message("กู้คืนไม่สำเร็จ: ${e.message}")
@@ -995,76 +1008,140 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _peek.value = null
     }
 
-    /** Selected cleaning items go to the MeClean file trash (30 days, restorable). */
+    /**
+     * Cleans the ticked items ([onlyKind]: just that kind). Regenerable cache / temp / empty
+     * folders are deleted for good (that is what frees space); everything else goes to the MeClean
+     * trash (30 days, restorable; its space comes back when the trash is emptied).
+     */
     fun moveCleanToTrash(onlyKind: CleanKind? = null) {
         if (_busy.value) return
         val r = _clean.value.result ?: return
         val sel = _cleanSelected.value
-        val chosen: List<CleanItem> = r.items.filter { it.id in sel && (onlyKind == null || it.kind == onlyKind) }
+        val pool = if (onlyKind == null) r.items else r.items.filter { it.kind == onlyKind }
         // a folder that is moved takes its contents with it: drop items inside another picked folder
-        val dirs = chosen.filter { it.isDir }.map { it.path.trimEnd('/') + "/" }
-        val picked = chosen.filter { item -> dirs.none { d -> item.path.startsWith(d) && item.path.trimEnd('/') + "/" != d } }
+        val picked = com.meclean.app.clean.pickedItems(pool, sel)
         if (picked.isEmpty()) return
         _busy.value = true
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                // an "empty" folder that got files since the scan is left alone
-                val ready = picked.filter { it.kind != CleanKind.EMPTY || !CleanTools.hasAnyFile(java.io.File(it.path)) }
-                val skipped = picked.size - ready.size
-                if (ready.isEmpty()) {
-                    message("โฟลเดอร์ที่เลือกมีไฟล์ใหม่แล้ว จึงไม่ย้าย")
-                    return@launch
-                }
                 val before = StorageInfo.read(app)
                 val scoreBefore = cleanScore(r.recommendedBytes(), before.totalBytes, before.freeBytes)
-                val res = fileTrash.moveToTrash(ready.map { it.toMediaImage() })
-                val failed = res.failed.size + skipped
-                if (failed > 0) message("ย้ายไม่สำเร็จ $failed รายการ (ไฟล์เดิมยังอยู่)")
-                if (res.moved.isNotEmpty()) {
-                    val movedIds = res.moved.map { it.id }.toSet()
-                    val movedItems = ready.filter { it.id in movedIds }
-                    // items inside a moved folder went with it: drop them from the list too
-                    val movedDirs = movedItems.filter { it.isDir }.map { it.path.trimEnd('/') + "/" }
-                    val gone = r.items.filter { it.id in movedIds || movedDirs.any { d -> it.path.startsWith(d) } }.map { it.id }.toSet()
-                    var left: CleanResult? = null
-                    _clean.update { st ->
-                        val nr = st.result?.copy(items = st.result.items.filter { it.id !in gone })
-                        left = nr
-                        st.copy(result = nr)
+                val doneItems = ArrayList<CleanItem>()
+                var deletedBytes = 0L
+                var failed = 0
+                val toTrash = ArrayList<CleanItem>()
+                for (item in picked) {
+                    if (item.regenerable) {
+                        val freed = CleanTools.deleteRegenerable(item)
+                        if (freed >= 0L) {
+                            deletedBytes += freed
+                            doneItems.add(item)
+                        } else {
+                            failed++
+                        }
+                    } else {
+                        toTrash.add(item)
                     }
-                    _cleanSelected.value = _cleanSelected.value - gone
-                    val after = StorageInfo.read(app)
-                    _storage.value = after
-                    val junkLeft = left?.recommendedBytes() ?: 0L
-                    val scoreAfter = cleanScore(junkLeft, after.totalBytes, after.freeBytes)
-                    val bytes = movedItems.sumOf { it.sizeBytes }
-                    _lastBatch.value = LastBatch(
-                        batchId = res.batchId,
-                        count = res.moved.size,
-                        bytes = bytes,
-                        kind = BatchKind.FILE,
-                        files = res.moved.size,
-                        spaceBefore = before,
-                        spaceAfter = after,
-                    )
-                    _cleanDone.value = CleanDone(
-                        scoreBefore = scoreBefore,
-                        scoreAfter = scoreAfter.coerceAtLeast(scoreBefore),
-                        bytes = bytes,
-                        spaceBefore = before,
-                        spaceAfter = after,
-                        lines = movedItems.groupBy { it.kind }.toSortedMap()
-                            .map { (k, v) -> Triple(k, v.size, v.sumOf { it.sizeBytes }) },
-                    )
-                    app.settings.cleanJunkBytes = junkLeft
-                    app.settings.cleanScore = scoreAfter
-                    app.settings.lastCleanedMs = System.currentTimeMillis()
-                    refreshCleanSummary()
-                    refreshTrashInternal()
-                    send(UiEvent.GoCleanDone)
                 }
+                var batchId = 0L
+                var trashedBytes = 0L
+                if (toTrash.isNotEmpty()) {
+                    val res = fileTrash.moveToTrash(toTrash.map { it.toMediaImage() })
+                    failed += res.failed.size
+                    val movedIds = res.moved.map { it.id }.toSet()
+                    val moved = toTrash.filter { it.id in movedIds }
+                    doneItems.addAll(moved)
+                    trashedBytes = moved.sumOf { it.sizeBytes }
+                    if (moved.isNotEmpty()) {
+                        batchId = res.batchId
+                        _lastBatch.value = LastBatch(
+                            batchId = res.batchId,
+                            count = moved.size,
+                            bytes = trashedBytes,
+                            kind = BatchKind.FILE,
+                            files = moved.size,
+                            spaceBefore = before,
+                        )
+                    }
+                }
+                if (failed > 0) message("ล้างไม่สำเร็จ $failed รายการ (ไฟล์เดิมยังอยู่)")
+                if (doneItems.isEmpty()) return@launch
+                if (batchId == 0L) _lastBatch.value = null // nothing to undo: deleted for good
+                // items inside a cleaned folder went with it: drop them from the list too
+                val doneIds = doneItems.map { it.id }.toSet()
+                val doneDirs = HashSet<String>()
+                for (it in doneItems) if (it.isDir) doneDirs.add(it.path.trimEnd('/'))
+                fun underDone(path: String): Boolean {
+                    var p = path.trimEnd('/').substringBeforeLast('/', "")
+                    while (p.isNotEmpty()) {
+                        if (p in doneDirs) return true
+                        p = p.substringBeforeLast('/', "")
+                    }
+                    return false
+                }
+                val gone = r.items.filter { it.id in doneIds || underDone(it.path) }.map { it.id }.toSet()
+                var left: CleanResult? = null
+                _clean.update { st ->
+                    val nr = st.result?.copy(items = st.result.items.filter { it.id !in gone })
+                    left = nr
+                    st.copy(result = nr)
+                }
+                _cleanSelected.value = _cleanSelected.value - gone
+                val after = StorageInfo.read(app)
+                _storage.value = after
+                _lastBatch.update { b -> b?.copy(spaceAfter = after) }
+                val junkLeft = left?.recommendedBytes() ?: 0L
+                // trashed bytes still use space, but they are no longer junk to find
+                val scoreAfter = cleanScore(junkLeft, after.totalBytes, after.freeBytes + trashedBytes)
+                    .coerceAtLeast(scoreBefore)
+                _cleanDone.value = CleanDone(
+                    scoreBefore = scoreBefore,
+                    scoreAfter = scoreAfter,
+                    bytes = deletedBytes + trashedBytes,
+                    spaceBefore = before,
+                    spaceAfter = after,
+                    lines = doneItems.groupBy { it.kind }.toSortedMap()
+                        .map { (k, v) -> Triple(k, v.size, v.sumOf { it.sizeBytes }) },
+                    deletedBytes = deletedBytes,
+                    trashedBytes = trashedBytes,
+                    batchId = batchId,
+                )
+                app.settings.cleanJunkBytes = junkLeft
+                app.settings.cleanScore = scoreAfter
+                app.settings.lastCleanedMs = System.currentTimeMillis()
+                refreshCleanSummary()
+                refreshTrashInternal()
+                send(UiEvent.GoCleanDone)
             } catch (e: Throwable) {
                 message("เกิดข้อผิดพลาด: ${e.message ?: e.javaClass.simpleName}")
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    /** "ลบถาวรเลย" on the done screen: empties just the batch that cleaning put in the trash. */
+    fun purgeCleanBatch() {
+        val d = _cleanDone.value ?: return
+        if (d.batchId == 0L || d.trashedBytes <= 0L || _busy.value) return
+        _busy.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val ids = fileTrash.list().filter { it.batchId == d.batchId }.map { it.id }
+                val n = if (ids.isEmpty()) 0 else fileTrash.deletePermanently(ids)
+                val after = StorageInfo.read(app)
+                _storage.value = after
+                _cleanDone.value = d.copy(
+                    deletedBytes = d.deletedBytes + d.trashedBytes,
+                    trashedBytes = 0L,
+                    batchId = 0L,
+                    spaceAfter = after,
+                )
+                _lastBatch.update { b -> if (b?.batchId == d.batchId) null else b }
+                refreshTrashInternal()
+                message("ลบถาวรแล้ว $n รายการ")
+            } catch (e: Throwable) {
+                message("ลบไม่สำเร็จ: ${e.message ?: e.javaClass.simpleName}")
             } finally {
                 _busy.value = false
             }

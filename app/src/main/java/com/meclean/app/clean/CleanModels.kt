@@ -35,6 +35,8 @@ data class CleanItem(
     /** Pre-ticked by "เลือกที่แนะนำ". */
     val recommended: Boolean,
     val packageName: String? = null,
+    /** Cache / temp the system or an app recreates: deleted for good instead of going to the trash. */
+    val regenerable: Boolean = false,
 )
 
 data class CleanResult(
@@ -89,4 +91,23 @@ fun cleanScore(junkBytes: Long, totalBytes: Long, freeBytes: Long): Int {
         else -> 0.0
     }
     return (100.0 - junkPenalty - fullPenalty).toInt().coerceIn(5, 100)
+}
+
+/**
+ * Ticked items without the ones lying inside another ticked folder (those go with the folder).
+ * Cost: items x path depth (a HashSet lookup per parent), fine on the main thread.
+ */
+fun pickedItems(items: List<CleanItem>, selected: Set<Long>): List<CleanItem> {
+    val tickedDirs = HashSet<String>()
+    for (it in items) if (it.isDir && it.id in selected) tickedDirs.add(it.path.trimEnd('/'))
+    if (tickedDirs.isEmpty()) return items.filter { it.id in selected }
+    return items.filter { item ->
+        if (item.id !in selected) return@filter false
+        var p = item.path.trimEnd('/').substringBeforeLast('/', "")
+        while (p.isNotEmpty()) {
+            if (p in tickedDirs) return@filter false
+            p = p.substringBeforeLast('/', "")
+        }
+        true
+    }
 }
