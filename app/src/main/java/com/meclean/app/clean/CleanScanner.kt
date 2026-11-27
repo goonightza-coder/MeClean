@@ -282,6 +282,9 @@ class CleanScanner(context: Context) {
         val size = a.size()
         if (owner != null) owner.bytes += size
         val name = file.name
+        // Android 11+ system trash (".trashed-") and downloads still being written (".pending-"):
+        // never offer them, moving them would break the system trash / the download.
+        if (name.startsWith(".trashed-") || name.startsWith(".pending-")) return
         val ext = StorageWalker.extensionOf(name)
         val mtimeMs = a.lastModifiedTime().toMillis()
         when {

@@ -100,7 +100,9 @@ fun CleanScreen(
 
     val result = st.result
     val items = result?.items ?: emptyList()
-    val selectedItems = items.filter { it.id in sel }
+    // a ticked folder already contains ticked items inside it: count each byte once
+    val tickedDirs = items.filter { it.id in sel && it.isDir }.map { it.path.trimEnd('/') + "/" }
+    val selectedItems = items.filter { it.id in sel && tickedDirs.none { d -> it.path.startsWith(d) } }
     val selectedBytes = selectedItems.sumOf { it.sizeBytes }
     val recommendedBytes = items.filter { it.recommended }.sumOf { it.sizeBytes }
 

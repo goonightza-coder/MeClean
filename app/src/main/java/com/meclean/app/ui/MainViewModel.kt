@@ -382,7 +382,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (group.kind == MatchKind.BLURRY) "จำไว้แล้ว รูปนี้จะไม่แจ้งว่าเบลอ/มืดอีก (ล้างได้ในตั้งค่า)"
             else "จำไว้แล้ว กลุ่มนี้จะไม่แสดงอีก (ล้างได้ในตั้งค่า)"
         )
-        refreshMemory()
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(400) // the repository saves on its own IO coroutine
+            refreshMemory()
+        }
     }
 
     fun groupById(id: Long): DuplicateGroup? = result.value?.groups?.firstOrNull { it.id == id }
@@ -900,9 +903,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val res = fileTrash.moveToTrash(picked.map { it.toMediaImage() })
                 if (res.failed.isNotEmpty()) message("ย้ายไม่สำเร็จ ${res.failed.size} รายการ (ไฟล์เดิมยังอยู่)")
                 if (res.moved.isNotEmpty()) {
-                    val ids = res.moved.map { it.id }.toSet()
-                    _clean.update { st -> st.copy(result = st.result?.copy(items = st.result.items.filter { it.id !in ids })) }
-                    _cleanSelected.value = _cleanSelected.value - ids
+                    val movedIds = res.moved.map { it.id }.toSet()
+                    // items inside a moved folder went with it: drop them from the list too
+                    val movedDirs = picked.filter { it.isDir && it.id in movedIds }.map { it.path.trimEnd('/') + "/" }
+                    val gone = r.items.filter { it.id in movedIds || movedDirs.any { d -> it.path.startsWith(d) } }.map { it.id }.toSet()
+                    val ids = movedIds
+                    _clean.update { st -> st.copy(result = st.result?.copy(items = st.result.items.filter { it.id !in gone })) }
+                    _cleanSelected.value = _cleanSelected.value - gone
                     _lastBatch.value = LastBatch(
                         batchId = res.batchId,
                         count = res.moved.size,
