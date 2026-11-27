@@ -376,78 +376,93 @@ fun ScanningScreen(vm: MainViewModel, onBackHome: () -> Unit, onFinished: () -> 
 
     ScreenBackground {
         val p = LocalPalette.current
-        Column(
-            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(if (paused) "หยุดชั่วคราว" else "กำลังสแกน", color = p.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Text("ปิดหน้านี้ได้ แอปจะสแกนต่อและแจ้งเตือนเมื่อเสร็จ", color = p.muted, fontSize = 13.sp, textAlign = TextAlign.Center)
-            }
-            Box(Modifier.size(210.dp), contentAlignment = Alignment.Center) {
-                val track = p.track
-                val arc = p.accent
-                Canvas(Modifier.fillMaxSize()) {
-                    val stroke = 16.dp.toPx()
-                    val inset = Offset(stroke / 2, stroke / 2)
-                    val sz = Size(size.width - stroke, size.height - stroke)
-                    drawArc(track, -90f, 360f, false, inset, sz, style = Stroke(stroke))
-                    if (overall > 0f) drawArc(arc, -90f, 360f * overall, false, inset, sz, style = Stroke(stroke, cap = StrokeCap.Round))
-                }
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("${(overall * 100).toInt()}%", color = p.text, fontSize = 44.sp, fontWeight = FontWeight.Bold)
-                    if (etaMin != null) Text("เหลือประมาณ $etaMin นาที", color = p.muted, fontSize = 13.sp)
-                }
-            }
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
-                for (c in Category.values()) {
-                    val cp = cats[c]
-                    val included = c in active
-                    val frac = when {
-                        cp == null -> 0f
-                        cp.state == CatState.DONE -> 1f
-                        else -> cp.fraction.coerceIn(0f, 1f)
+        // Fits the screen: the ring scales with the height, each category is one compact row and the
+        // buttons are pinned to the bottom. The middle part scrolls only on very small screens / huge fonts.
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val ringSize = (maxHeight * 0.26f).coerceIn(120.dp, 190.dp)
+            val compact = maxHeight < 640.dp
+            Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 16.dp)) {
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(if (paused) "หยุดชั่วคราว" else "กำลังสแกน", color = p.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        Text("ปิดหน้านี้ได้ แอปสแกนต่อให้", color = p.muted, fontSize = 13.sp, maxLines = 1)
                     }
-                    val status = when {
-                        !included || cp == null && cats.isNotEmpty() -> "ไม่ได้เลือก"
-                        cp == null -> "รอ"
-                        cp.state == CatState.WAITING -> "รอ"
-                        cp.state == CatState.RUNNING ->
-                            if (cp.total > 0) "กำลังสแกน ${cp.done}/${cp.total}" else "กำลังสแกน"
-                        cp.state == CatState.DONE -> "เสร็จ · พบ ${cp.groupsFound} กลุ่ม"
-                        else -> "ผิดพลาด"
+                    Box(Modifier.size(ringSize), contentAlignment = Alignment.Center) {
+                        val track = p.track
+                        val arc = p.accent
+                        Canvas(Modifier.fillMaxSize()) {
+                            val stroke = 14.dp.toPx()
+                            val inset = Offset(stroke / 2, stroke / 2)
+                            val sz = Size(size.width - stroke, size.height - stroke)
+                            drawArc(track, -90f, 360f, false, inset, sz, style = Stroke(stroke))
+                            if (overall > 0f) drawArc(arc, -90f, 360f * overall, false, inset, sz, style = Stroke(stroke, cap = StrokeCap.Round))
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("${(overall * 100).toInt()}%", color = p.text, fontSize = if (ringSize < 150.dp) 32.sp else 40.sp, fontWeight = FontWeight.Bold)
+                            if (etaMin != null) Text("เหลือประมาณ $etaMin นาที", color = p.muted, fontSize = 12.sp, maxLines = 1)
+                        }
                     }
-                    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(c.icon(), contentDescription = null, tint = if (included) p.accent else p.muted, modifier = Modifier.size(22.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(c.label(), color = if (included) p.text else p.muted, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                Text(status, color = p.muted, fontSize = 12.sp, maxLines = 1)
+                    GlassCard(modifier = Modifier.fillMaxWidth()) {
+                        for (c in Category.values()) {
+                            val cp = cats[c]
+                            val included = c in active
+                            val frac = when {
+                                cp == null -> 0f
+                                cp.state == CatState.DONE -> 1f
+                                else -> cp.fraction.coerceIn(0f, 1f)
+                            }
+                            val status = when {
+                                !included || cp == null && cats.isNotEmpty() -> "ไม่ได้เลือก"
+                                cp == null -> "รอ"
+                                cp.state == CatState.WAITING -> "รอ"
+                                cp.state == CatState.RUNNING ->
+                                    if (cp.total > 0) "${cp.done}/${cp.total}" else "กำลังสแกน"
+                                cp.state == CatState.DONE -> "เสร็จ · ${cp.groupsFound} กลุ่ม"
+                                else -> "ผิดพลาด"
+                            }
+                            Column(Modifier.fillMaxWidth().padding(vertical = if (included) 6.dp else 3.dp)) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(c.icon(), contentDescription = null, tint = if (included) p.accent else p.muted.copy(alpha = 0.5f), modifier = Modifier.size(20.dp))
+                                    Text(
+                                        c.label(), color = if (included) p.text else p.muted.copy(alpha = 0.6f),
+                                        fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.weight(1f),
+                                    )
+                                    Text(status, color = if (included) p.muted else p.muted.copy(alpha = 0.6f), fontSize = 12.sp, maxLines = 1)
+                                }
+                                if (included) {
+                                    Spacer(Modifier.height(5.dp))
+                                    Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(p.track)) {
+                                        if (frac > 0f) Box(Modifier.fillMaxWidth(frac).height(4.dp).clip(RoundedCornerShape(2.dp)).background(p.accent))
+                                    }
+                                }
                             }
                         }
-                        Spacer(Modifier.height(6.dp))
-                        Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(p.track)) {
-                            if (frac > 0f) Box(Modifier.fillMaxWidth(frac).height(4.dp).clip(RoundedCornerShape(2.dp)).background(p.accent))
-                        }
                     }
                 }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlineButton(
-                    if (paused) "สแกนต่อ" else "หยุดชั่วคราว",
-                    onClick = { vm.setPaused(!paused) },
-                    modifier = Modifier.weight(1f).height(56.dp),
-                )
-                OutlineButton(
-                    "ยกเลิก",
-                    onClick = {
-                        vm.setPaused(false)
-                        vm.cancelScan()
-                    },
-                    modifier = Modifier.weight(1f).height(56.dp),
-                    danger = true,
-                )
+                Spacer(Modifier.height(12.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlineButton(
+                        if (paused) "สแกนต่อ" else "หยุดชั่วคราว",
+                        onClick = { vm.setPaused(!paused) },
+                        modifier = Modifier.weight(1f).height(52.dp),
+                    )
+                    OutlineButton(
+                        "ยกเลิก",
+                        onClick = {
+                            vm.setPaused(false)
+                            vm.cancelScan()
+                        },
+                        modifier = Modifier.weight(1f).height(52.dp),
+                        danger = true,
+                    )
+                }
             }
         }
     }
