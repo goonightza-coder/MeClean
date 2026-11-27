@@ -361,7 +361,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun markNotDuplicate(group: DuplicateGroup) {
         clearGroupSelection(group)
         repo.markNotDuplicate(group)
-        message("จำไว้แล้ว กลุ่มนี้จะไม่แสดงอีก (ล้างได้ในตั้งค่า)")
+        message(
+            if (group.kind == MatchKind.BLURRY) "จำไว้แล้ว รูปนี้จะไม่แจ้งว่าเบลอ/มืดอีก (ล้างได้ในตั้งค่า)"
+            else "จำไว้แล้ว กลุ่มนี้จะไม่แสดงอีก (ล้างได้ในตั้งค่า)"
+        )
+        refreshMemory()
     }
 
     fun groupById(id: Long): DuplicateGroup? = result.value?.groups?.firstOrNull { it.id == id }
@@ -782,8 +786,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** (groups marked "not a duplicate", bytes of the saved result) for the settings screen. */
     val memory: StateFlow<Pair<Int, Long>> = _memory.asStateFlow()
 
+    /** Blurry / dark photos the user chose to keep ("เก็บไว้"). */
+    private val _keptBlurry = MutableStateFlow(0)
+    val keptBlurry: StateFlow<Int> = _keptBlurry.asStateFlow()
+
     fun refreshMemory() {
-        viewModelScope.launch(Dispatchers.IO) { _memory.value = repo.ignoredCount() to repo.savedBytes() }
+        viewModelScope.launch(Dispatchers.IO) {
+            _memory.value = repo.ignoredCount() to repo.savedBytes()
+            _keptBlurry.value = repo.keptBlurryCount()
+        }
+    }
+
+    fun clearKeptBlurry() {
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.clearKeptBlurry()
+            _keptBlurry.value = 0
+            message("ล้างรายการรูปเบลอ/มืดที่เก็บไว้แล้ว สแกนใหม่เพื่อให้กลับมาแสดง")
+        }
     }
 
     fun clearIgnored() {

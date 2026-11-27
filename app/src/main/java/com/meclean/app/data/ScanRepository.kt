@@ -233,6 +233,10 @@ class ScanRepository(private val app: MeCleanApp) {
 
     fun clearIgnored() = ignore.clear()
 
+    fun keptBlurryCount(): Int = ignore.keptCount()
+
+    fun clearKeptBlurry() = ignore.clearKept()
+
     fun savedBytes(): Long = store.sizeBytes()
 
     fun clearSaved() {

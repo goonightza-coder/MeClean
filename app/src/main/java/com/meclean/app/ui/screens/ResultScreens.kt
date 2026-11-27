@@ -623,8 +623,12 @@ fun ReviewScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Text("ไม่ใช่ภาพซ้ำ", color = p.accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    Text("เก็บทั้งกลุ่ม และไม่แสดงอีกในการสแกนครั้งหน้า", color = p.muted, fontSize = 12.sp, textAlign = TextAlign.Center)
+                    val blurry = group.kind == MatchKind.BLURRY
+                    Text(if (blurry) "เก็บไว้" else "ไม่ใช่ภาพซ้ำ", color = p.accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (blurry) "ตั้งใจเก็บรูปนี้ ไม่แจ้งว่าเบลอ/มืดอีก" else "เก็บทั้งกลุ่ม และไม่แสดงอีกในการสแกนครั้งหน้า",
+                        color = p.muted, fontSize = 12.sp, textAlign = TextAlign.Center,
+                    )
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

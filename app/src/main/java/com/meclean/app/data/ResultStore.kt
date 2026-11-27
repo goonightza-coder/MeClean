@@ -198,11 +198,15 @@ class ResultStore(private val context: Context) {
 /**
  * Groups the user marked "not a duplicate". A new group is hidden when all its members belong to
  * one remembered set; if a new photo joins, the group shows again.
+ * Also remembers blurry / dark photos the user chose to keep ("เก็บไว้"): those single photos are
+ * not reported as blurry again. Kept separately so a "not a duplicate" pair never hides blur.
  */
 class IgnoreStore(context: Context) {
     private val file = File(context.filesDir, "not_duplicates.json")
+    private val keptFile = File(context.filesDir, "kept_blurry.json")
     private val lock = Any()
     private var sets: MutableList<Set<String>>? = null
+    private var kept: MutableSet<String>? = null
 
     private fun loaded(): MutableList<Set<String>> {
         sets?.let { return it }
@@ -221,39 +225,72 @@ class IgnoreStore(context: Context) {
         return list
     }
 
-    private fun persist(list: List<Set<String>>) {
+    private fun keptLoaded(): MutableSet<String> {
+        kept?.let { return it }
+        val set = HashSet<String>()
         try {
-            val a = JSONArray()
-            for (s in list) a.put(JSONArray(s.toList()))
-            val tmp = File(file.parentFile, file.name + ".tmp")
-            tmp.writeText(a.toString())
-            if (!tmp.renameTo(file)) {
-                file.delete(); tmp.renameTo(file)
+            if (keptFile.exists()) {
+                val a = JSONArray(keptFile.readText())
+                for (i in 0 until a.length()) set.add(a.getString(i))
+            }
+        } catch (e: Exception) {
+        }
+        kept = set
+        return set
+    }
+
+    private fun write(target: File, text: String) {
+        try {
+            val tmp = File(target.parentFile, target.name + ".tmp")
+            tmp.writeText(text)
+            if (!tmp.renameTo(target)) {
+                target.delete(); tmp.renameTo(target)
             }
         } catch (e: Exception) {
         }
     }
 
+    private fun persist(list: List<Set<String>>) {
+        val a = JSONArray()
+        for (s in list) a.put(JSONArray(s.toList()))
+        write(file, a.toString())
+    }
+
     fun add(group: DuplicateGroup) = synchronized(lock) {
-        val list = loaded()
-        list.add(group.items.map { it.image.uri }.toSet())
-        persist(list)
+        if (group.kind == MatchKind.BLURRY) {
+            val k = keptLoaded()
+            group.items.forEach { k.add(it.image.uri) }
+            write(keptFile, JSONArray(k.toList()).toString())
+        } else {
+            val list = loaded()
+            list.add(group.items.map { it.image.uri }.toSet())
+            persist(list)
+        }
     }
 
     fun count(): Int = synchronized(lock) { loaded().size }
+
+    fun keptCount(): Int = synchronized(lock) { keptLoaded().size }
 
     fun clear() = synchronized(lock) {
         sets = ArrayList()
         file.delete()
     }
 
-    /** Groups not covered by a remembered "not a duplicate" set. */
+    fun clearKept() = synchronized(lock) {
+        kept = HashSet()
+        keptFile.delete()
+    }
+
+    /** Groups not covered by a remembered "not a duplicate" set or a kept blurry photo. */
     fun filter(groups: List<DuplicateGroup>): List<DuplicateGroup> = synchronized(lock) {
         val list = loaded()
-        if (list.isEmpty()) return groups
+        val k = keptLoaded()
+        if (list.isEmpty() && k.isEmpty()) return groups
         val byUri = HashMap<String, MutableList<Int>>()
         list.forEachIndexed { i, s -> for (u in s) byUri.getOrPut(u) { ArrayList() }.add(i) }
         groups.filter { g ->
+            if (g.kind == MatchKind.BLURRY) return@filter g.items.any { it.image.uri !in k }
             if (g.items.size < 2) return@filter true
             val uris = g.items.map { it.image.uri }
             val candidates = byUri[uris.first()] ?: return@filter true

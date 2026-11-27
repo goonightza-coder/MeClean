@@ -509,6 +509,7 @@ private fun DocumentsSection(vm: MainViewModel, s: com.meclean.app.data.UiSettin
 private fun MemorySection(vm: MainViewModel) {
     val p = LocalPalette.current
     val memory by vm.memory.collectAsStateWithLifecycle()
+    val keptBlurry by vm.keptBlurry.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { vm.refreshMemory() }
     val last = vm.lastScanMs()
     SectionTitle("ความจำของแอป")
@@ -519,6 +520,14 @@ private fun MemorySection(vm: MainViewModel) {
                 Text("${memory.first} กลุ่ม · จะไม่แสดงอีก", color = p.muted, fontSize = 12.sp)
             }
             SmallAction("ล้าง", onClick = { vm.clearIgnored() }, enabled = memory.first > 0)
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                Text("รูปเบลอ/มืดที่เก็บไว้", color = p.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text("$keptBlurry รูป · ไม่แจ้งว่าเบลอ/มืดอีก", color = p.muted, fontSize = 12.sp)
+            }
+            SmallAction("ล้าง", onClick = { vm.clearKeptBlurry() }, enabled = keptBlurry > 0)
         }
         Spacer(Modifier.height(6.dp))
         Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
