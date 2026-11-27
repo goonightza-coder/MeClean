@@ -70,6 +70,7 @@ fun AppNav() {
                 }
                 is UiEvent.Message -> Toast.makeText(ctx, e.text, Toast.LENGTH_LONG).show()
                 UiEvent.GoDone -> nav.navigate("done") { popUpTo("groups") }
+                UiEvent.GoCleanDone -> Unit // screen comes with the approved sketch
             }
         }
     }
