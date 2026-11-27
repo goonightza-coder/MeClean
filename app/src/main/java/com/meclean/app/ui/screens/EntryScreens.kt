@@ -1,5 +1,14 @@
 package com.meclean.app.ui.screens
 
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
+import com.meclean.app.R
+import com.meclean.app.ui.Badge
+import com.meclean.app.ui.agoText
+import com.meclean.app.ui.gradientArc
+import com.meclean.app.ui.scoreBadge
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -157,6 +166,7 @@ fun HomeScreen(
     val storage by vm.storage.collectAsStateWithLifecycle()
     val counts by vm.mediaCounts.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
+    val cs by vm.cleanSummary.collectAsStateWithLifecycle()
     val running = progress.phase != ScanPhase.IDLE && progress.phase != ScanPhase.DONE &&
         progress.phase != ScanPhase.CANCELLED && progress.phase != ScanPhase.ERROR
 
@@ -188,9 +198,17 @@ fun HomeScreen(
                     .padding(horizontal = 20.dp, vertical = if (small) 8.dp else 14.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column {
-                    Text("สวัสดี", color = p.muted, fontSize = 13.sp)
-                    Text("MeClean", color = p.text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Image(
+                        painter = painterResource(R.drawable.logo_tile),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)),
+                    )
+                    Column {
+                        Text("สวัสดี", color = p.muted, fontSize = 13.sp)
+                        Text("MeClean", color = p.text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
                 Column(
                     Modifier.fillMaxWidth().padding(vertical = if (small) 4.dp else 8.dp),
@@ -199,14 +217,13 @@ fun HomeScreen(
                 ) {
                     Box(Modifier.size(ring), contentAlignment = Alignment.Center) {
                         val track = p.track
-                        val arc = p.accent
+                        val ringColors = p.ringColors
                         Canvas(Modifier.fillMaxSize()) {
                             val stroke = 14.dp.toPx()
                             val inset = Offset(stroke / 2, stroke / 2)
                             val sz = Size(size.width - stroke, size.height - stroke)
-                            drawArc(track, -90f, 360f, false, inset, sz, style = Stroke(stroke))
                             val base = (usedF - cleanF).coerceAtLeast(0f)
-                            if (base > 0f) drawArc(arc, -90f, 360f * base, false, inset, sz, style = Stroke(stroke, cap = StrokeCap.Butt))
+                            gradientArc(base, ringColors, track, stroke, round = false)
                             if (cleanF > 0f) drawArc(PinkArc, -90f + 360f * base, 360f * cleanF, false, inset, sz, style = Stroke(stroke, cap = StrokeCap.Butt))
                         }
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -219,7 +236,7 @@ fun HomeScreen(
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        LegendDot(p.accent, "ใช้แล้ว")
+                        LegendDot(p.ringColors[1], "ใช้แล้ว")
                         LegendDot(PinkArc, if (savable > 0) "ล้างได้ ${formatBytes(savable)}" else "ล้างได้")
                         LegendDot(p.track, "ว่าง")
                     }
@@ -292,7 +309,20 @@ fun HomeScreen(
                         Icon(Icons.Rounded.CleaningServices, contentDescription = null, tint = p.accent, modifier = Modifier.size(24.dp))
                         Column(Modifier.weight(1f)) {
                             Text("ทำความสะอาดเครื่อง", color = p.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                            Text("ไฟล์กำพร้า · ไฟล์ติดตั้ง · ไฟล์ชั่วคราว · ไฟล์ใหญ่", color = p.muted, fontSize = 11.sp, maxLines = 1)
+                            Text(
+                                if (cs.score >= 0) {
+                                    buildString {
+                                        append("คะแนน ${cs.score} · ขยะสะสม ${formatBytes(cs.junkBytes)}")
+                                        if (cs.cleanedMs > 0L) append(" · ล้างล่าสุด ${agoText(cs.cleanedMs)}")
+                                    }
+                                } else {
+                                    "แอปที่ลบไปแล้ว · ไฟล์ติดตั้ง · แคช · โฟลเดอร์ว่าง"
+                                },
+                                color = p.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (cs.score >= 0) {
+                            Badge("${cs.score}", scoreBadge(cs.score), Color(0xFF1C1917))
                         }
                         Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = p.muted, modifier = Modifier.size(22.dp))
                     }

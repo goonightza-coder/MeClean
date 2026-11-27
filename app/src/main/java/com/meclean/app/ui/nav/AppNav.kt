@@ -20,7 +20,12 @@ import androidx.navigation.navArgument
 import com.meclean.app.ui.MainViewModel
 import com.meclean.app.ui.Permissions
 import com.meclean.app.ui.UiEvent
+import com.meclean.app.clean.CleanKind
+import com.meclean.app.ui.screens.AppsScreen
+import com.meclean.app.ui.screens.CleanDoneScreen
 import com.meclean.app.ui.screens.CleanScreen
+import com.meclean.app.ui.screens.CleanSectionScreen
+import com.meclean.app.ui.screens.CrashReportDialog
 import com.meclean.app.ui.screens.DoneScreen
 import com.meclean.app.ui.screens.GroupsScreen
 import com.meclean.app.ui.screens.HomeScreen
@@ -70,7 +75,10 @@ fun AppNav() {
                 }
                 is UiEvent.Message -> Toast.makeText(ctx, e.text, Toast.LENGTH_LONG).show()
                 UiEvent.GoDone -> nav.navigate("done") { popUpTo("groups") }
-                UiEvent.GoCleanDone -> Unit // screen comes with the approved sketch
+                UiEvent.GoCleanDone -> nav.navigate("cleanDone") {
+                    popUpTo("clean")
+                    launchSingleTop = true
+                }
             }
         }
     }
@@ -116,6 +124,26 @@ fun AppNav() {
                 onTab = onTab,
                 onBack = { if (!nav.popBackStack()) nav.navigate("home") },
                 onRequestPermission = { catPermLauncher.launch(Permissions.required()) },
+                onSection = { kind -> nav.navigate("clean/${kind.name}") },
+                onApps = { nav.navigate("apps") { launchSingleTop = true } },
+            )
+        }
+        composable(
+            route = "clean/{kind}",
+            arguments = listOf(navArgument("kind") { type = NavType.StringType }),
+        ) { entry ->
+            val kind = CleanKind.values().firstOrNull { it.name == entry.arguments?.getString("kind") } ?: CleanKind.TEMP
+            CleanSectionScreen(vm = vm, kind = kind, onTab = onTab, onBack = { nav.popBackStack() })
+        }
+        composable("apps") {
+            AppsScreen(vm = vm, onTab = onTab, onBack = { if (!nav.popBackStack()) nav.navigate("home") })
+        }
+        composable("cleanDone") {
+            CleanDoneScreen(
+                vm = vm,
+                onTab = onTab,
+                onHome = { nav.popBackStack("home", false) },
+                onApps = { nav.navigate("apps") { launchSingleTop = true } },
             )
         }
         composable("scanning") {
@@ -173,4 +201,7 @@ fun AppNav() {
             )
         }
     }
+
+    val crash by vm.crashReport.collectAsStateWithLifecycle()
+    crash?.let { CrashReportDialog(it, onDismiss = { vm.dismissCrashReport() }) }
 }

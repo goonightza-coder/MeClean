@@ -9,7 +9,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 
-/** Colours taken from the approved sketches (dark = green waves, light = pastel green waves; matches the logo). */
+/** Colours from the logo (approved theme15): emerald -> teal gradients, blue from the broom handle. */
 data class Palette(
     val dark: Boolean,
     val text: Color,
@@ -21,32 +21,38 @@ data class Palette(
     val danger: Color,
     val track: Color,
     val ctaBrush: Brush,
+    /** Second accent (the broom's blue): ring ends, links, info. */
+    val accent2: Color = Color(0xFF60A5FA),
+    /** Ring / score gradient: green -> teal -> blue. */
+    val ringColors: List<Color> = listOf(Color(0xFF22C55E), Color(0xFF14B8A6), Color(0xFF3B82F6)),
 )
 
 val DarkPalette = Palette(
     dark = true,
-    text = Color(0xFFF0FFF7),
-    muted = Color(0xFFB6E3CC),
-    card = Color(0x99061F15),
-    cardBorder = Color(0x4D4ADE9A),
-    accent = Color(0xFF86EFAC),
-    accentSoft = Color(0x80169A5C),
+    text = Color(0xFFF0FDF4),
+    muted = Color(0xFFA7D7C5),
+    card = Color(0x1FFFFFFF),
+    cardBorder = Color(0x47A7F3D0),
+    accent = Color(0xFF4ADE80),
+    accentSoft = Color(0x6622C55E),
     danger = Color(0xFFFECDD3),
-    track = Color(0x3349DE9A),
-    ctaBrush = Brush.linearGradient(listOf(Color(0xFF059669), Color(0xFF22C55E))),
+    track = Color(0x29FFFFFF),
+    ctaBrush = Brush.linearGradient(listOf(Color(0xFF16A34A), Color(0xFF0D9488))),
+    accent2 = Color(0xFF60A5FA),
 )
 
 val LightPalette = Palette(
     dark = false,
-    text = Color(0xFF052E1C),
-    muted = Color(0xFF3F6B57),
-    card = Color(0xCCFFFFFF),
-    cardBorder = Color(0x38139A63),
-    accent = Color(0xFF0A7A4C),
-    accentSoft = Color(0x260A7A4C),
+    text = Color(0xFF052E2B),
+    muted = Color(0xFF4B6B63),
+    card = Color(0xD9FFFFFF),
+    cardBorder = Color(0x4010B981),
+    accent = Color(0xFF047857),
+    accentSoft = Color(0x26059669),
     danger = Color(0xFF9F1239),
-    track = Color(0xFFC6E9D6),
-    ctaBrush = Brush.linearGradient(listOf(Color(0xFF059669), Color(0xFF16A34A))),
+    track = Color(0x24059669),
+    ctaBrush = Brush.linearGradient(listOf(Color(0xFF16A34A), Color(0xFF0D9488))),
+    accent2 = Color(0xFF1D4ED8),
 )
 
 val LocalPalette = staticCompositionLocalOf { DarkPalette }
@@ -58,14 +64,14 @@ fun MeCleanTheme(dark: Boolean, content: @Composable () -> Unit) {
         darkColorScheme(
             primary = Color(0xFF4ADE80),
             onPrimary = Color.White,
-            surface = Color(0xFF03130C),
+            surface = Color(0xFF053F36),
             onSurface = palette.text,
         )
     } else {
         lightColorScheme(
-            primary = Color(0xFF0A7A4C),
+            primary = Color(0xFF047857),
             onPrimary = Color.White,
-            surface = Color(0xFFEAF8F0),
+            surface = Color(0xFFF0FDF4),
             onSurface = palette.text,
         )
     }

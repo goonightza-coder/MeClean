@@ -281,7 +281,7 @@ fun SettingsScreen(vm: MainViewModel, onTab: (String) -> Unit) {
             DocumentsSection(vm, s)
             MemorySection(vm)
             Text(
-                "MeClean 1.4 · ทำงานในเครื่อง ไม่อัปโหลดรูป",
+                "MeClean 1.5 · ทำงานในเครื่อง ไม่อัปโหลดรูป",
                 color = p.muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 4.dp),
             )
         }

@@ -158,6 +158,9 @@ data class CleanDone(
     val lines: List<Triple<CleanKind, Int, Long>>,
 )
 
+/** Last device-cleaning numbers for the home row (score -1 = never scanned). */
+data class CleanSummary(val score: Int = -1, val junkBytes: Long = 0L, val scannedMs: Long = 0L, val cleanedMs: Long = 0L)
+
 /** Biggest files inside a listed folder ("แตะเพื่อดูข้างใน"). */
 data class FolderPeek(val itemId: Long, val loading: Boolean, val files: List<Pair<String, Long>>)
 
@@ -900,6 +903,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var cleanJob: Job? = null
 
+    // declared after init {}: must not be touched from there (property order)
+    private val _cleanSummary = MutableStateFlow(readCleanSummary())
+    val cleanSummary: StateFlow<CleanSummary> = _cleanSummary.asStateFlow()
+
+    private fun readCleanSummary(): CleanSummary {
+        val s = app.settings
+        return CleanSummary(s.cleanScore, s.cleanJunkBytes, s.cleanScannedMs, s.lastCleanedMs)
+    }
+
+    fun refreshCleanSummary() {
+        _cleanSummary.value = readCleanSummary()
+    }
+
     /** Needs "All files access" (the UI checks first). Pre-ticks the recommended items when done. */
     fun startCleanScan() {
         if (cleanJob?.isActive == true) return
@@ -934,6 +950,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             app.settings.cleanJunkBytes = junk
             app.settings.cleanScore = cleanScore(junk, st.totalBytes, st.freeBytes)
             app.settings.cleanScannedMs = System.currentTimeMillis()
+            refreshCleanSummary()
         } catch (e: Exception) {
             // summary is only a hint
         }
@@ -979,11 +996,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Selected cleaning items go to the MeClean file trash (30 days, restorable). */
-    fun moveCleanToTrash() {
+    fun moveCleanToTrash(onlyKind: CleanKind? = null) {
         if (_busy.value) return
         val r = _clean.value.result ?: return
         val sel = _cleanSelected.value
-        val chosen: List<CleanItem> = r.items.filter { it.id in sel }
+        val chosen: List<CleanItem> = r.items.filter { it.id in sel && (onlyKind == null || it.kind == onlyKind) }
         // a folder that is moved takes its contents with it: drop items inside another picked folder
         val dirs = chosen.filter { it.isDir }.map { it.path.trimEnd('/') + "/" }
         val picked = chosen.filter { item -> dirs.none { d -> item.path.startsWith(d) && item.path.trimEnd('/') + "/" != d } }
@@ -1042,6 +1059,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     app.settings.cleanJunkBytes = junkLeft
                     app.settings.cleanScore = scoreAfter
                     app.settings.lastCleanedMs = System.currentTimeMillis()
+                    refreshCleanSummary()
                     refreshTrashInternal()
                     send(UiEvent.GoCleanDone)
                 }
