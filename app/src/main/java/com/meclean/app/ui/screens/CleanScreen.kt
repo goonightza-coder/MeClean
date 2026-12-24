@@ -399,13 +399,14 @@ fun CleanScreen(
 private fun ConfirmCleanDialog(picked: List<CleanItem>, all: List<CleanItem>, onDismiss: () -> Unit, onConfirm: () -> Unit) {
     val gone = picked.filter { it.regenerable }
     val trash = picked.filter { !it.regenerable }
-    // items listed on their own that go along because the folder around them is ticked
+    // items also listed on their own that go along with the ticked folder around them
     val along = remember(picked, all) {
-        val pickedIds = picked.map { it.id }.toHashSet()
-        val dirIds = picked.filter { it.isDir }.map { it.id }.toHashSet()
-        if (dirIds.isEmpty()) 0
-        else all.count { it.id !in pickedIds } - pickedItems(all, dirIds + all.map { it.id }.filter { it !in pickedIds })
-            .count { it.id !in pickedIds }
+        val dirs = picked.filter { it.isDir }.map { it.path.trimEnd('/') }.toHashSet()
+        if (dirs.isEmpty()) 0 else all.count { item ->
+            var up = item.path.trimEnd('/').substringBeforeLast('/', "")
+            while (up.isNotEmpty() && up !in dirs) up = up.substringBeforeLast('/', "")
+            up.isNotEmpty()
+        }
     }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -425,7 +426,7 @@ private fun ConfirmCleanDialog(picked: List<CleanItem>, all: List<CleanItem>, on
                     }
                 }
                 if (along > 0) {
-                    Text("รวมอีก $along รายการที่ไม่ได้ติ๊ก แต่อยู่ในโฟลเดอร์ที่เลือก", fontSize = 13.sp, color = warnColor())
+                    Text("รวมอีก $along รายการที่อยู่ข้างในโฟลเดอร์ที่เลือก", fontSize = 13.sp, color = warnColor())
                 }
             }
         },
