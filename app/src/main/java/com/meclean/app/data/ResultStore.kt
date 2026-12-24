@@ -101,7 +101,9 @@ class ResultStore(private val context: Context) {
                     c.use {
                         while (it.moveToNext()) {
                             val path = if (it.isNull(1)) "" else it.getString(1) ?: ""
-                            if (!path.contains("/.MeCleanTrash/")) out.add(it.getLong(0))
+                            // Android 10 and older: rows of files just moved away are removed only later
+                            val there = android.os.Build.VERSION.SDK_INT >= 30 || path.isEmpty() || File(path).exists()
+                            if (there && !path.contains("/.MeCleanTrash/")) out.add(it.getLong(0))
                         }
                     }
                 } catch (e: Exception) {

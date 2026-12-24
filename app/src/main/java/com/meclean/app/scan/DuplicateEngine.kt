@@ -60,6 +60,13 @@ class DuplicateEngine(
     override suspend fun scan(settings: ScanSettings, onProgress: (ScanProgress) -> Unit): ScanResult =
         withContext(Dispatchers.Default) {
             val reporter = ProgressReporter(onProgress)
+            try {
+                // left behind when the app was closed in the middle of a scan
+                context.applicationContext.cacheDir.listFiles { f -> f.name.startsWith("detail") && f.name.endsWith(".bin") }
+                    ?.forEach { it.delete() }
+            } catch (e: Exception) {
+                // only temp files
+            }
             val cache = HashCache(context.applicationContext)
             try {
                 runPipeline(cache, settings, reporter)

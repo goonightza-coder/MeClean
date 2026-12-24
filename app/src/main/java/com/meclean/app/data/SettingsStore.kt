@@ -93,4 +93,9 @@ class SettingsStore(context: Context) {
     var lastCleanedMs: Long
         get() = prefs.getLong("lastCleanedMs", 0L)
         set(value) { prefs.edit().putLong("lastCleanedMs", value).apply() }
+
+    /** Junk of the last device clean that still lies in MeClean's trash (counts in the score). */
+    var cleanTrashedJunk: Long
+        get() = prefs.getLong("cleanTrashedJunk", 0L)
+        set(value) { prefs.edit().putLong("cleanTrashedJunk", value).apply() }
 }

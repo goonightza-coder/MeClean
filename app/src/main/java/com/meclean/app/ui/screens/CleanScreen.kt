@@ -387,7 +387,7 @@ fun CleanScreen(
         }
     }
     if (confirmClean) {
-            ConfirmCleanDialog(selectedItems, onDismiss = { confirmClean = false }) {
+            ConfirmCleanDialog(selectedItems, items, onDismiss = { confirmClean = false }) {
                 confirmClean = false
                 vm.moveCleanToTrash()
             }
@@ -396,9 +396,17 @@ fun CleanScreen(
 
 /** Says exactly what is deleted for good and what can be restored, before anything happens. */
 @Composable
-private fun ConfirmCleanDialog(picked: List<CleanItem>, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+private fun ConfirmCleanDialog(picked: List<CleanItem>, all: List<CleanItem>, onDismiss: () -> Unit, onConfirm: () -> Unit) {
     val gone = picked.filter { it.regenerable }
     val trash = picked.filter { !it.regenerable }
+    // items listed on their own that go along because the folder around them is ticked
+    val along = remember(picked, all) {
+        val pickedIds = picked.map { it.id }.toHashSet()
+        val dirIds = picked.filter { it.isDir }.map { it.id }.toHashSet()
+        if (dirIds.isEmpty()) 0
+        else all.count { it.id !in pickedIds } - pickedItems(all, dirIds + all.map { it.id }.filter { it !in pickedIds })
+            .count { it.id !in pickedIds }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("ล้าง ${picked.size} รายการ?") },
@@ -415,6 +423,9 @@ private fun ConfirmCleanDialog(picked: List<CleanItem>, onDismiss: () -> Unit, o
                         Text("เข้าถังขยะ ${trash.size} รายการ (${formatBytes(trash.sumOf { it.sizeBytes })})", fontWeight = FontWeight.SemiBold)
                         Text("กู้คืนได้ 30 วัน", fontSize = 13.sp)
                     }
+                }
+                if (along > 0) {
+                    Text("รวมอีก $along รายการที่ไม่ได้ติ๊ก แต่อยู่ในโฟลเดอร์ที่เลือก", fontSize = 13.sp, color = warnColor())
                 }
             }
         },
@@ -567,7 +578,7 @@ fun CleanSectionScreen(vm: MainViewModel, kind: CleanKind, onTab: (String) -> Un
     }
 
     if (confirm) {
-        ConfirmCleanDialog(pickedItems(list, sel), onDismiss = { confirm = false }) {
+        ConfirmCleanDialog(pickedItems(list, sel), st.result?.items ?: emptyList(), onDismiss = { confirm = false }) {
             confirm = false
             vm.moveCleanToTrash(kind)
         }
@@ -711,8 +722,8 @@ fun CleanDoneScreen(vm: MainViewModel, onTab: (String) -> Unit, onHome: () -> Un
                         danger = true,
                     )
                 }
-            } else {
-                Text("แคชและไฟล์ชั่วคราวลบถาวรแล้ว", color = p.muted, fontSize = 12.sp, textAlign = TextAlign.Center)
+            } else if (d.deletedBytes > 0L) {
+                Text("ลบถาวรแล้วทั้งหมด", color = p.muted, fontSize = 12.sp, textAlign = TextAlign.Center)
             }
             val list = apps.apps
             if (list != null) {

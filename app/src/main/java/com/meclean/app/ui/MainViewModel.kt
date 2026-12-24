@@ -418,7 +418,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         _selected.value = ids
-        if (groups.isNotEmpty() && groups.none { it.kind.autoSelectable }) {
+        val looksAlike = setOf(MatchKind.SIMILAR, MatchKind.AI_SIMILAR, MatchKind.CONTENT, MatchKind.NEAR)
+        if (groups.isNotEmpty() && groups.all { it.kind in looksAlike }) {
             message("กลุ่มที่แสดงอยู่แค่คล้ายกัน ไม่ได้ตรงกันทุกไบต์ ต้องเลือกเองทีละกลุ่ม")
         }
     }
@@ -488,6 +489,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val groups = result.value?.groups ?: emptyList()
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                val needsPhotos = picked.any { it.category == Category.IMAGE }
+                val needsVideos = picked.any { it.category == Category.VIDEO }
+                if ((needsPhotos && !Permissions.mediaGranted(app)) || (needsVideos && !Permissions.videoGranted(app))) {
+                    message("ต้องเปิดสิทธิ์รูปภาพและวิดีโอทั้งหมดก่อน จึงย้ายได้")
+                    clearPending()
+                    return@launch
+                }
                 pendingSpaceBefore = StorageInfo.read(app)
                 val safe = dropWhereKeptCopyIsGone(picked, groups)
                 if (safe.size < picked.size) {
@@ -501,13 +509,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
                         // Android 11+: system trash, no copy and no extra free space needed
                         try {
-                            val canSee = Permissions.mediaGranted(app) &&
-                                (media.none { it.category == Category.VIDEO } || Permissions.videoGranted(app))
-                            if (!canSee) {
-                                message("ต้องเปิดสิทธิ์รูปภาพและวิดีโอทั้งหมดก่อน จึงย้ายได้")
-                                clearPending()
-                                return@launch
-                            }
                             // one photo that is already gone would make Android refuse the whole request
                             val alive = ResultStore.existingMediaIds(app.contentResolver, media.map { it.id })
                             val gone = media.filter { it.id !in alive }
@@ -804,15 +805,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val n = if (b.kind == BatchKind.FILE) fileTrash.undo(b.batchId) else trash.undo(b.batchId)
-                _lastBatch.value = b.copy(undone = true)
+                val all = n >= b.count
+                if (all) _lastBatch.value = b.copy(undone = true)
                 refreshTrashInternal()
                 // undoing a device clean: the summary is stale and the files are back, scan again
                 val cd = _cleanDone.value
-                if (cd != null && cd.batchId == b.batchId) {
-                    _cleanDone.value = cd.copy(trashedBytes = 0L, batchId = 0L)
+                if (n > 0 && cd != null && b.kind == BatchKind.FILE && cd.batchId == b.batchId) {
+                    val left = fileTrash.list().filter { it.batchId == b.batchId }
+                    _cleanDone.value = cd.copy(
+                        trashedBytes = left.sumOf { it.sizeBytes },
+                        batchId = if (left.isEmpty()) 0L else cd.batchId,
+                    )
                     startCleanScan()
                 }
-                message("กู้คืนแล้ว $n รายการ (สแกนใหม่เพื่อให้แสดงในรายการ)")
+                message(
+                    if (all) "กู้คืนแล้ว $n รายการ (สแกนใหม่เพื่อให้แสดงในรายการ)"
+                    else "กู้คืนได้ $n จาก ${b.count} รายการ ที่เหลือดูได้ในหน้าถังขยะ"
+                )
             } catch (e: Throwable) {
                 message("กู้คืนไม่สำเร็จ: ${e.message}")
             } finally {
@@ -879,10 +888,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (appItems.isNotEmpty() || fileItems.isNotEmpty()) {
                     refreshTrashInternal()
                     if (!restore && fileItems.isNotEmpty() && app.settings.cleanScore >= 0) {
-                        val st = StorageInfo.read(app)
-                        _storage.value = st
-                        app.settings.cleanScore = cleanScore(app.settings.cleanJunkBytes, st.totalBytes, st.freeBytes)
-                        refreshCleanSummary()
+                        rescoreAfterPurge()
                     }
                     if (systemItems.isEmpty()) message(if (restore) "กู้คืนแล้ว $n รายการ" else "ลบถาวร $n รายการ")
                 }
@@ -1026,10 +1032,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             app.settings.cleanJunkBytes = junk
             app.settings.cleanScore = cleanScore(junk, st.totalBytes, st.freeBytes)
             app.settings.cleanScannedMs = System.currentTimeMillis()
+            app.settings.cleanTrashedJunk = 0L
             refreshCleanSummary()
         } catch (e: Exception) {
             // summary is only a hint
         }
+    }
+
+    /** Score after something left the trash for good: only junk no longer lying there is forgotten. */
+    private suspend fun rescoreAfterPurge(): Int {
+        val st = StorageInfo.read(app)
+        _storage.value = st
+        val inTrash = fileTrash.list().sumOf { it.sizeBytes }
+        val junk = app.settings.cleanTrashedJunk.coerceIn(0L, inTrash)
+        app.settings.cleanTrashedJunk = junk
+        val score = cleanScore(app.settings.cleanJunkBytes + junk, st.totalBytes, st.freeBytes)
+        app.settings.cleanScore = score
+        refreshCleanSummary()
+        return score
     }
 
     fun cancelCleanScan() {
@@ -1176,6 +1196,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 app.settings.cleanJunkBytes = junkLeft
                 app.settings.cleanScore = scoreAfter
+                app.settings.cleanTrashedJunk = movedJunk
                 app.settings.lastCleanedMs = System.currentTimeMillis()
                 refreshCleanSummary()
                 refreshTrashInternal()
@@ -1197,19 +1218,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val ids = fileTrash.list().filter { it.batchId == d.batchId }.map { it.id }
                 val n = if (ids.isEmpty()) 0 else fileTrash.deletePermanently(ids)
-                val after = StorageInfo.read(app)
-                _storage.value = after
-                val score = cleanScore(app.settings.cleanJunkBytes, after.totalBytes, after.freeBytes)
-                app.settings.cleanScore = score
-                refreshCleanSummary()
+                val left = fileTrash.list().filter { it.batchId == d.batchId }
+                val leftBytes = left.sumOf { it.sizeBytes }.coerceAtMost(d.trashedBytes)
+                val score = rescoreAfterPurge()
+                val after = _storage.value
                 _cleanDone.value = d.copy(
                     scoreAfter = score,
-                    deletedBytes = d.deletedBytes + (if (n > 0) d.trashedBytes else 0L),
-                    trashedBytes = 0L,
-                    batchId = 0L,
+                    deletedBytes = d.deletedBytes + (if (n > 0) d.trashedBytes - leftBytes else 0L),
+                    trashedBytes = leftBytes,
+                    batchId = if (left.isEmpty()) 0L else d.batchId,
                     spaceAfter = after,
                 )
-                _lastBatch.update { b -> if (b?.batchId == d.batchId) null else b }
+                if (left.isEmpty()) _lastBatch.update { b -> if (b?.batchId == d.batchId) null else b }
+                else message("ลบไม่ได้ ${left.size} รายการ ยังอยู่ในถังขยะ")
                 refreshTrashInternal()
                 message("ลบถาวรแล้ว $n รายการ")
             } catch (e: Throwable) {
