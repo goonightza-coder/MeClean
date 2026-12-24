@@ -54,6 +54,9 @@ class DuplicateEngine(
 
     private val cpuWorkers: Int = max(2, Runtime.getRuntime().availableProcessors() - 1)
 
+    /** Shared by the hash and the AI stage, so each picture is decoded for it once per scan. */
+    private val detailStore = DetailStore(context.applicationContext)
+
     override suspend fun scan(settings: ScanSettings, onProgress: (ScanProgress) -> Unit): ScanResult =
         withContext(Dispatchers.Default) {
             val reporter = ProgressReporter(onProgress)
@@ -67,6 +70,7 @@ class DuplicateEngine(
                 reporter.finish(ScanPhase.ERROR, e.message ?: e.javaClass.simpleName)
                 throw e
             } finally {
+                detailStore.close()
                 try {
                     cache.close() // flushes queued rows so partial work survives cancellation
                 } catch (e: Exception) {
@@ -531,7 +535,7 @@ class DuplicateEngine(
             // -- second look at text-like pictures (slips, receipts, screenshots) at 256x256
             val toCheck = IntList()
             for (e in 0 until m) if (accepted[e]) toCheck.add(e)
-            val details = DetailLru(context.applicationContext.contentResolver)
+            val details = detailStore
             val checked = AtomicInteger(0)
             reporter.begin(ScanPhase.PERCEPTUAL, toCheck.size, 0, "Checking details")
             parallelFor(toCheck.size, cpuWorkers, Dispatchers.Default) { t ->
@@ -744,7 +748,7 @@ class DuplicateEngine(
         if (ea.size == 0) return emptyList()
         // the embedding does not read text either: same second look as for the hash matches
         val okEdge = BooleanArray(ea.size)
-        val details = DetailLru(resolver)
+        val details = detailStore
         val checked = AtomicInteger(0)
         reporter.begin(ScanPhase.AI, ea.size, 0, "Checking details")
         parallelFor(ea.size, cpuWorkers, Dispatchers.Default) { t ->
@@ -1103,25 +1107,95 @@ class DuplicateEngine(
         }
     }
 
-    /** Decodes and keeps the last [PerceptualHash.DETAIL] grids (64 KB each). Thread-safe. */
-    private class DetailLru(private val resolver: ContentResolver) {
-        private val map = object : LinkedHashMap<Long, ByteArray>(64, 0.75f, true) {
+    /**
+     * [PerceptualHash.DETAIL] grids of the pictures that need a second look. Every picture is decoded
+     * once: grids of text-like pictures go to a temp file (16 KB each) with the most recent ones in
+     * memory; photos are only remembered as such. Thread-safe.
+     */
+    private class DetailStore(private val context: Context) {
+        private val lock = Any()
+        private val slotOf = HashMap<Long, Int>() // NOT_TEXT = photo or unreadable
+        private var slots = 0
+        private var file: java.io.File? = null
+        private var raf: java.io.RandomAccessFile? = null
+        private val recent = object : LinkedHashMap<Long, ByteArray>(64, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ByteArray>?): Boolean =
-                size > DETAIL_LRU_CAPACITY
+                size > DETAIL_IN_MEMORY
         }
 
-        private fun get(img: MediaImage): ByteArray? {
-            synchronized(map) { map[img.id]?.let { return it } }
-            val g = PerceptualHash.detailGrid(resolver, Uri.parse(img.uri)) ?: return null
-            synchronized(map) { map[img.id] = g }
+        private fun grid(img: MediaImage): ByteArray? {
+            synchronized(lock) {
+                recent[img.id]?.let { return it }
+                val slot = slotOf[img.id]
+                if (slot == NOT_TEXT) return null
+                if (slot != null) read(slot)?.let { recent[img.id] = it; return it }
+            }
+            val g = PerceptualHash.detailGrid(context.contentResolver, Uri.parse(img.uri))
+            synchronized(lock) {
+                if (g == null || !DetailCompare.isTextLike(g)) {
+                    slotOf[img.id] = NOT_TEXT
+                    return null
+                }
+                recent[img.id] = g
+                if (img.id !in slotOf) write(g)?.let { slotOf[img.id] = it }
+            }
             return g
+        }
+
+        private fun read(slot: Int): ByteArray? = try {
+            val b = ByteArray(GRID_BYTES)
+            val r = raf
+            if (r == null) {
+                null
+            } else {
+                r.seek(slot.toLong() * GRID_BYTES)
+                r.readFully(b)
+                b
+            }
+        } catch (e: java.io.IOException) {
+            null
+        }
+
+        private fun write(g: ByteArray): Int? = try {
+            val r = raf ?: run {
+                val f = java.io.File.createTempFile("detail", ".bin", context.cacheDir)
+                file = f
+                java.io.RandomAccessFile(f, "rw").also { raf = it }
+            }
+            r.seek(slots.toLong() * GRID_BYTES)
+            r.write(g, 0, GRID_BYTES)
+            slots++
+            slots - 1
+        } catch (e: java.io.IOException) {
+            null // storage full: this one is decoded again when needed
         }
 
         /** [k] = dihedral transform that turns [a] into [b]'s orientation. */
         fun differentText(a: MediaImage, b: MediaImage, k: Int): Boolean {
-            val ga = get(a) ?: return false
-            val gb = get(b) ?: return false
+            val ga = grid(a) ?: return false
+            val gb = grid(b) ?: return false
             return DetailCompare.differentText(PerceptualHash.transformGray(ga, PerceptualHash.DETAIL, k), gb)
+        }
+
+        fun close() {
+            synchronized(lock) {
+                try {
+                    raf?.close()
+                } catch (e: java.io.IOException) {
+                    // ignore
+                }
+                raf = null
+                file?.delete()
+                file = null
+                recent.clear()
+                slotOf.clear()
+                slots = 0
+            }
+        }
+
+        private companion object {
+            const val NOT_TEXT = -1
+            const val GRID_BYTES = PerceptualHash.DETAIL * PerceptualHash.DETAIL
         }
     }
 
@@ -1282,7 +1356,7 @@ class DuplicateEngine(
         private const val IO_WORKERS = 4
         private const val AI_DECODE_WORKERS = 3
         private const val GRAY_LRU_CAPACITY = 2048
-        private const val DETAIL_LRU_CAPACITY = 256
+        private const val DETAIL_IN_MEMORY = 1024
         private const val MAX_NEIGHBOURS = 256
         private const val PROGRESS_EVERY_ITEMS = 50
         private const val PROGRESS_INTERVAL_MS = 100L

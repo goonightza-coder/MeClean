@@ -84,7 +84,7 @@ object PerceptualHash {
     private const val DCT_N = 8
 
     /** Side of the grid used to compare text-like pictures in detail. */
-    const val DETAIL = 256
+    const val DETAIL = 128
     private const val BACKDROP = 128
 
     fun hamming(a: Long, b: Long): Int = java.lang.Long.bitCount(a xor b)

@@ -233,7 +233,7 @@ class FileTrash(context: Context) {
                     val name = f.name.replaceFirst(TRASH_PREFIX, "").ifEmpty { f.name }
                     db.insertItem(
                         batchId = batchId,
-                        originalPath = o?.optString("o")?.takeIf { it.startsWith("$root/") } ?: "$root/Download/MeClean Restored/$name",
+                        originalPath = o?.optString("o")?.takeIf { safeOriginal(it, root) } ?: "$root/Download/MeClean Restored/$name",
                         trashedName = f.name,
                         sizeBytes = if (isDir) treeSize(f).coerceAtLeast(0L) else f.length(),
                         displayName = o?.optString("n")?.ifEmpty { null } ?: name,
@@ -249,6 +249,16 @@ class FileTrash(context: Context) {
         } catch (e: Exception) {
             // try again next time
         }
+    }
+
+    /** The index copy lies on shared storage, any app may edit it: accept only plain paths below root. */
+    private fun safeOriginal(path: String, root: String): Boolean {
+        if (!path.startsWith("$root/")) return false
+        val segs = path.substring(root.length + 1).split('/')
+        if (segs.any { it.isEmpty() || it == "." || it == ".." } || segs[0] == StorageWalker.TRASH_DIR_NAME) return false
+        val rootCanon = StorageWalker.canonical(File(root)) ?: return false
+        val canon = StorageWalker.canonical(File(path)) ?: return false
+        return canon.startsWith("$rootCanon/")
     }
 
     private fun readIndex(dir: File): Map<String, JSONObject> {

@@ -1,5 +1,6 @@
 package com.meclean.app.data
 
+import kotlinx.coroutines.ensureActive
 import java.util.concurrent.atomic.AtomicInteger
 import com.meclean.app.MeCleanApp
 import com.meclean.app.model.Category
@@ -73,6 +74,9 @@ class ScanRepository(private val app: MeCleanApp) {
     private val removedDuringScan = java.util.Collections.synchronizedSet(HashSet<Long>())
     private val saveLock = Mutex()
 
+    /** Files / folders the device cleaner took away while a scan runs (absolute paths). */
+    private val cleaned = HashSet<String>()
+
     init {
         // Bring back the last result saved on disk, then drop items deleted elsewhere since.
         scope.launch(Dispatchers.IO) {
@@ -106,6 +110,7 @@ class ScanRepository(private val app: MeCleanApp) {
         if (order.isEmpty()) return
         ScanPause.set(false)
         removedDuringScan.clear()
+        synchronized(cleaned) { cleaned.clear() }
         startedAtMs = System.currentTimeMillis()
         _progress.value = ScanProgress(phase = ScanPhase.READING_METADATA)
         _categories.value = order.associateWith { CategoryProgress() }
@@ -133,6 +138,7 @@ class ScanRepository(private val app: MeCleanApp) {
                                 if (runId.get() == me) onCategoryProgress(c, p, OTHER_PHASES, newGroups)
                             }.map { if (it.category == c) it else it.copy(category = c) }
                         }
+                        ensureActive()
                         newGroups.addAll(found)
                         scanned.add(c)
                         updateCat(c) { it.copy(state = CatState.DONE, fraction = 1f, groupsFound = found.size) }
@@ -144,6 +150,7 @@ class ScanRepository(private val app: MeCleanApp) {
                         updateCat(c) { it.copy(state = CatState.FAILED, message = lastError) }
                     }
                 }
+                if (runId.get() != me) return@launch
                 if (scanned.isEmpty()) {
                     _progress.value = ScanProgress(phase = ScanPhase.ERROR, message = lastError)
                     return@launch
@@ -152,7 +159,8 @@ class ScanRepository(private val app: MeCleanApp) {
                 val kept = prev?.groups?.filter { it.category !in scanned } ?: emptyList()
                 val removed = synchronized(removedDuringScan) { HashSet(removedDuringScan) }
                 val fresh = if (removed.isEmpty()) newGroups else ResultStore.pruneGroups(newGroups, removed)
-                val merged = ignore.filter(kept + fresh)
+                val merged = ignore.filter(kept + withoutCleaned(fresh))
+                if (runId.get() != me) return@launch
                 val r = ScanResult(
                     groups = merged,
                     totalImages = if (images >= 0) images else prev?.totalImages ?: 0,
@@ -162,6 +170,7 @@ class ScanRepository(private val app: MeCleanApp) {
                 )
                 _result.value = r
                 saveLock.withLock { store.save(_result.value) }
+                if (runId.get() != me) return@launch
                 app.settings.lastScanMs = r.finishedAtMs
                 if (images >= 0) app.settings.lastScanImages = images
                 _progress.value = ScanProgress(
@@ -242,23 +251,42 @@ class ScanRepository(private val app: MeCleanApp) {
      */
     fun removePaths(files: Set<String>, dirs: Set<String>) {
         if (files.isEmpty() && dirs.isEmpty()) return
-        val root = com.meclean.app.scan.StorageWalker.root()?.absolutePath?.trimEnd('/') ?: return
-        fun gone(path: String): Boolean {
-            if (path in files) return true
-            var p = path
-            while (p.length > root.length) {
-                if (p in dirs) return true
+        if (isRunning) synchronized(cleaned) { cleaned.addAll(files); cleaned.addAll(dirs) }
+        val ids = goneIds(_result.value?.groups.orEmpty(), files + dirs)
+        if (ids.isNotEmpty()) removeImages(ids)
+    }
+
+    private fun withoutCleaned(groups: List<DuplicateGroup>): List<DuplicateGroup> {
+        val paths = synchronized(cleaned) { HashSet(cleaned) }
+        if (paths.isEmpty()) return groups
+        val ids = goneIds(groups, paths)
+        return if (ids.isEmpty()) groups else ResultStore.pruneGroups(groups, ids)
+    }
+
+    /** Members lying at / under one of [paths]; photos and videos are looked up in MediaStore. */
+    private fun goneIds(groups: List<DuplicateGroup>, paths: Set<String>): Set<Long> {
+        val out = HashSet<Long>()
+        val media = ArrayList<Long>()
+        for (g in groups) for (it in g.items) {
+            val m = it.image
+            var p = m.path
+            if (p == null) {
+                media.add(m.id)
+                continue
+            }
+            while (!p.isNullOrEmpty()) {
+                if (p in paths) {
+                    out.add(m.id)
+                    break
+                }
                 p = p.substringBeforeLast('/', "")
             }
-            return false
         }
-        val ids = HashSet<Long>()
-        for (g in _result.value?.groups.orEmpty()) for (it in g.items) {
-            val m = it.image
-            val path = m.path ?: m.relativePath?.let { rel -> "$root/${rel.trim('/')}/${m.displayName}" } ?: continue
-            if (gone(path)) ids.add(m.id)
+        if (media.isNotEmpty() && com.meclean.app.ui.Permissions.mediaGranted(app) && com.meclean.app.ui.Permissions.videoGranted(app)) {
+            val alive = ResultStore.existingMediaIds(app.contentResolver, media)
+            for (id in media) if (id !in alive) out.add(id)
         }
-        if (ids.isNotEmpty()) removeImages(ids)
+        return out
     }
 
     /** "Not a duplicate": remember the group and hide it. */

@@ -2,28 +2,39 @@ package com.meclean.app.scan
 
 /**
  * Second look at two pictures the 32x32 hashes call similar. Text is invisible at 32x32, so slips,
- * receipts, chats and documents made from one template look identical there. For text-like
- * pictures (many flat blocks) the 256x256 grids are compared block by block: re-compressed or
- * resized copies keep every block, different texts do not. Photos are not affected.
+ * receipts, chats and documents made from one template look identical there. Pictures with one
+ * plain background shade ([isTextLike]) are compared block by block on 128x128 grids:
+ * re-compressed or resized copies keep every block, different texts do not.
  *
  * Measured on test pictures: the same slip re-compressed (JPEG 30..75, 25..100 % size) = 0 %
- * differing blocks; another amount and date = 18 %; another receiver = 29 %.
+ * differing blocks; another amount and date = 17 %; another receiver = 25 %. Share of the
+ * background shade: slips and app screens 47..71 %, twelve sample photos at most 25 %.
  */
 internal object DetailCompare {
     private const val N = PerceptualHash.DETAIL
-    private const val BLOCK = 16
-    private const val FLAT_VAR = 9.0
+    private const val BLOCK = 8
     private const val TEXTURE_VAR = 36.0
-    private const val MIN_FLAT_SHARE = 0.15
+    private const val MIN_BACKGROUND_SHARE = 0.35
     private const val MIN_TEXTURED = 4
     private const val MIN_BLOCK_SIM = 0.5
     private const val MAX_DIFF_SHARE = 0.04
 
-    /** True when both pictures look like text / screenshots and their details differ. */
+    /** One luma level (+-1) fills a third of the picture: screenshots, slips, documents, icons. */
+    fun isTextLike(g: ByteArray): Boolean {
+        if (g.size < N * N) return false
+        val h = IntArray(258)
+        for (i in 0 until N * N) h[(g[i].toInt() and 0xFF) + 1]++
+        var best = 0
+        for (v in 1..256) {
+            val c = h[v - 1] + h[v] + h[v + 1]
+            if (c > best) best = c
+        }
+        return best >= N * N * MIN_BACKGROUND_SHARE
+    }
+
+    /** True when the details of two text-like pictures differ. */
     fun differentText(a: ByteArray, b: ByteArray): Boolean {
         if (a.size < N * N || b.size < N * N) return false
-        var flatA = 0
-        var flatB = 0
         var textured = 0
         var different = 0
         val px = (BLOCK * BLOCK).toDouble()
@@ -52,8 +63,6 @@ internal object DetailCompare {
                 val mb = sb / px
                 val va = saa / px - ma * ma
                 val vb = sbb / px - mb * mb
-                if (va < FLAT_VAR) flatA++
-                if (vb < FLAT_VAR) flatB++
                 if (va >= TEXTURE_VAR || vb >= TEXTURE_VAR) {
                     textured++
                     val sim = (2.0 * (sab / px - ma * mb) + 30.0) / (va + vb + 30.0)
@@ -63,8 +72,6 @@ internal object DetailCompare {
             }
             y += BLOCK
         }
-        val blocks = (N / BLOCK) * (N / BLOCK)
-        if (flatA < blocks * MIN_FLAT_SHARE || flatB < blocks * MIN_FLAT_SHARE) return false
         return textured >= MIN_TEXTURED && different > textured * MAX_DIFF_SHARE
     }
 }

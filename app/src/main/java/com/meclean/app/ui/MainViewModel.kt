@@ -496,6 +496,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
                         // Android 11+: system trash, no copy and no extra free space needed
                         try {
+                            val canSee = Permissions.mediaGranted(app) &&
+                                (media.none { it.category == Category.VIDEO } || Permissions.videoGranted(app))
+                            if (!canSee) {
+                                message("ต้องเปิดสิทธิ์รูปภาพและวิดีโอทั้งหมดก่อน จึงย้ายได้")
+                                clearPending()
+                                return@launch
+                            }
                             // one photo that is already gone would make Android refuse the whole request
                             val alive = ResultStore.existingMediaIds(app.contentResolver, media.map { it.id })
                             val gone = media.filter { it.id !in alive }
@@ -866,6 +873,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (appItems.isNotEmpty() || fileItems.isNotEmpty()) {
                     refreshTrashInternal()
+                    if (!restore && fileItems.isNotEmpty() && app.settings.cleanScore >= 0) {
+                        val st = StorageInfo.read(app)
+                        _storage.value = st
+                        app.settings.cleanScore = cleanScore(app.settings.cleanJunkBytes, st.totalBytes, st.freeBytes)
+                        refreshCleanSummary()
+                    }
                     if (systemItems.isEmpty()) message(if (restore) "กู้คืนแล้ว $n รายการ" else "ลบถาวร $n รายการ")
                 }
                 if (systemItems.isNotEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -1139,8 +1152,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _storage.value = after
                 _lastBatch.update { b -> b?.copy(spaceAfter = after) }
                 val junkLeft = left?.recommendedBytes() ?: 0L
-                // what sits in the trash still uses space: it counts as junk until it is deleted for good
-                val scoreAfter = cleanScore(junkLeft + trashedBytes, after.totalBytes, after.freeBytes)
+                // junk in the trash still uses space: it counts until it is deleted for good. Files the
+                // user picked on top (large, old ...) were never counted as junk.
+                val movedJunk = doneItems.filter { it.recommended && !it.regenerable }.sumOf { it.sizeBytes }
+                val scoreAfter = cleanScore(junkLeft + movedJunk, after.totalBytes, after.freeBytes)
                 _cleanDone.value = CleanDone(
                     scoreBefore = scoreBefore,
                     scoreAfter = scoreAfter,
