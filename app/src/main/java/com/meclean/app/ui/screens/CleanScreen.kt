@@ -187,6 +187,7 @@ fun CleanScreen(
     val selectedItems = remember(items, sel) { pickedItems(items, sel) }
     val selectedBytes = selectedItems.sumOf { it.sizeBytes }
     val onlyRecommended = sel == recIds
+    var confirmClean by remember { mutableStateOf(false) }
 
     TabScaffold(currentRoute = "home", onTab = onTab) {
         Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
@@ -300,7 +301,7 @@ fun CleanScreen(
                         }
                         PrimaryButton(
                             text,
-                            onClick = { vm.moveCleanToTrash() },
+                            onClick = { confirmClean = true },
                             modifier = Modifier.fillMaxWidth().height(54.dp),
                             enabled = selectedItems.isNotEmpty() && !busy,
                         )
@@ -385,6 +386,41 @@ fun CleanScreen(
             }
         }
     }
+    if (confirmClean) {
+            ConfirmCleanDialog(selectedItems, onDismiss = { confirmClean = false }) {
+                confirmClean = false
+                vm.moveCleanToTrash()
+            }
+        }
+}
+
+/** Says exactly what is deleted for good and what can be restored, before anything happens. */
+@Composable
+private fun ConfirmCleanDialog(picked: List<CleanItem>, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    val gone = picked.filter { it.regenerable }
+    val trash = picked.filter { !it.regenerable }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("ล้าง ${picked.size} รายการ?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (gone.isNotEmpty()) {
+                    Column {
+                        Text("ลบถาวรทันที ${gone.size} รายการ (${formatBytes(gone.sumOf { it.sizeBytes })})", fontWeight = FontWeight.SemiBold)
+                        Text("แคช ดาวน์โหลดไม่ครบ โฟลเดอร์ว่าง · กู้คืนไม่ได้", fontSize = 13.sp)
+                    }
+                }
+                if (trash.isNotEmpty()) {
+                    Column {
+                        Text("เข้าถังขยะ ${trash.size} รายการ (${formatBytes(trash.sumOf { it.sizeBytes })})", fontWeight = FontWeight.SemiBold)
+                        Text("กู้คืนได้ 30 วัน", fontSize = 13.sp)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onConfirm) { Text("ล้าง") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("ยกเลิก") } },
+    )
 }
 
 private const val IDLE_MS = 30L * 86_400_000L
@@ -465,6 +501,7 @@ fun CleanSectionScreen(vm: MainViewModel, kind: CleanKind, onTab: (String) -> Un
     val picked = list.filter { it.id in sel }
     val allOn = list.isNotEmpty() && picked.size == list.size
     val instant = kind == CleanKind.TEMP || kind == CleanKind.EMPTY
+    var confirm by remember { mutableStateOf(false) }
 
     TabScaffold(currentRoute = "home", onTab = onTab) {
         Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
@@ -521,11 +558,18 @@ fun CleanSectionScreen(vm: MainViewModel, kind: CleanKind, onTab: (String) -> Un
                         picked.isEmpty() -> "ย้ายเข้าถังขยะ"
                         else -> "ย้ายเข้าถังขยะ (${picked.size})"
                     },
-                    onClick = { vm.moveCleanToTrash(kind) },
+                    onClick = { confirm = true },
                     modifier = Modifier.weight(1.3f).height(50.dp),
                     enabled = picked.isNotEmpty() && !busy,
                 )
             }
+        }
+    }
+
+    if (confirm) {
+        ConfirmCleanDialog(pickedItems(list, sel), onDismiss = { confirm = false }) {
+            confirm = false
+            vm.moveCleanToTrash(kind)
         }
     }
 
@@ -617,6 +661,7 @@ fun CleanDoneScreen(vm: MainViewModel, onTab: (String) -> Unit, onHome: () -> Un
     val busy by vm.busy.collectAsStateWithLifecycle()
     val apps by vm.apps.collectAsStateWithLifecycle()
     val d = done
+    var confirmPurge by remember { mutableStateOf(false) }
     TabScaffold(currentRoute = "home", onTab = onTab) {
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 12.dp),
@@ -631,11 +676,11 @@ fun CleanDoneScreen(vm: MainViewModel, onTab: (String) -> Unit, onHome: () -> Un
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 ScoreRing(d.scoreBefore, "ก่อน", 92.dp, dim = true)
                 Text("→", color = p.accent, fontSize = 24.sp)
-                ScoreRing(d.scoreAfter, "คะแนนความสะอาด", 146.dp)
+                ScoreRing(d.scoreAfter, "คะแนนตอนนี้", 146.dp)
             }
             Text(
-                if (d.deletedBytes > 0L || d.trashedBytes <= 0L) "+${formatBytes(d.deletedBytes)}" else "${formatBytes(d.trashedBytes)} อยู่ในถังขยะ",
-                color = p.accent, fontSize = if (d.deletedBytes > 0L || d.trashedBytes <= 0L) 30.sp else 22.sp, fontWeight = FontWeight.Bold,
+                if (d.deletedBytes > 0L) "ได้พื้นที่คืนแล้ว ${formatBytes(d.deletedBytes)}" else if (d.trashedBytes > 0L) "ย้ายเข้าถังขยะแล้ว" else "ล้างแล้ว",
+                color = p.accent, fontSize = 24.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
             )
             Text(
                 "พื้นที่ว่าง ${formatBytes(d.spaceBefore.freeBytes)} → ${formatBytes(d.spaceAfter.freeBytes)}",
@@ -651,15 +696,16 @@ fun CleanDoneScreen(vm: MainViewModel, onTab: (String) -> Unit, onHome: () -> Un
             }
             if (d.trashedBytes > 0L) {
                 GlassCard(Modifier.fillMaxWidth(), padding = 14.dp) {
-                    Text("อยู่ในถังขยะ ${formatBytes(d.trashedBytes)}", color = p.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text("รอคืนอีก ${formatBytes(d.trashedBytes)}", color = p.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     Text(
-                        "กู้คืนได้ 30 วัน · พื้นที่ส่วนนี้จะได้คืนเมื่อลบถาวร",
+                        "อยู่ในถังขยะ กู้คืนได้ 30 วัน จะได้พื้นที่คืนเมื่อลบถาวร" +
+                            if (d.scoreWhenPurged > d.scoreAfter) " และคะแนนจะเป็น ${d.scoreWhenPurged}" else "",
                         color = p.muted, fontSize = 12.sp,
                     )
                     Spacer(Modifier.height(8.dp))
                     OutlineButton(
                         "ลบถาวรเลย · ได้คืน ${formatBytes(d.trashedBytes)}",
-                        onClick = { vm.purgeCleanBatch() },
+                        onClick = { confirmPurge = true },
                         modifier = Modifier.fillMaxWidth().height(48.dp),
                         enabled = !busy,
                         danger = true,
@@ -685,5 +731,19 @@ fun CleanDoneScreen(vm: MainViewModel, onTab: (String) -> Unit, onHome: () -> Un
                 Text("กู้คืนแล้ว", color = p.muted, fontSize = 13.sp)
             }
         }
+    }
+    if (confirmPurge && d != null) {
+        AlertDialog(
+            onDismissRequest = { confirmPurge = false },
+            title = { Text("ลบถาวร ${formatBytes(d.trashedBytes)}?") },
+            text = { Text("ของในถังขยะจากการล้างครั้งนี้จะถูกลบทันที กู้คืนไม่ได้อีก") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmPurge = false
+                    vm.purgeCleanBatch()
+                }) { Text("ลบถาวร", color = p.danger) }
+            },
+            dismissButton = { TextButton(onClick = { confirmPurge = false }) { Text("ยกเลิก") } },
+        )
     }
 }

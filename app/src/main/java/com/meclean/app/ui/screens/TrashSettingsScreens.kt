@@ -1,5 +1,11 @@
 package com.meclean.app.ui.screens
 
+import com.meclean.app.trash.TrashItem
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.material3.Icon
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -113,6 +119,7 @@ fun TrashScreen(vm: MainViewModel, onTab: (String) -> Unit) {
                 )
             }
             Spacer(Modifier.height(12.dp))
+            val (files, media) = items.partition { it.category == Category.FILE }
             if (items.isEmpty()) {
                 Text("ถังขยะว่างเปล่า", color = p.muted, fontSize = 15.sp, modifier = Modifier.padding(vertical = 24.dp))
                 Spacer(Modifier.weight(1f))
@@ -123,34 +130,16 @@ fun TrashScreen(vm: MainViewModel, onTab: (String) -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(items, key = { it.id }) { t ->
-                        val isSel = t.id in sel
-                        val shape = RoundedCornerShape(14.dp)
-                        Box(
-                            Modifier
-                                .aspectRatio(1f)
-                                .clip(shape)
-                                .border(BorderStroke(if (isSel) 3.dp else 1.dp, if (isSel) p.accent else p.cardBorder), shape)
-                                .clickable(role = Role.Checkbox) { vm.toggleTrashSelect(t.id) },
-                        ) {
-                            if (t.category == Category.FILE) {
-                                Box(Modifier.fillMaxSize().background(p.track), contentAlignment = Alignment.Center) {
-                                    ExtTile(t.displayName, Modifier.size(48.dp), corner = 12.dp, fontSize = 13)
-                                }
-                            } else {
-                                Thumb(t.thumbModel, Modifier.fillMaxSize(), sizePx = 300)
-                                if (t.category == Category.VIDEO) {
-                                    BoxScopePlay(Modifier.align(Alignment.Center), size = 32.dp)
-                                }
-                            }
-                            Badge(
-                                "เหลือ ${t.daysLeft(now)} วัน",
-                                Color(0xEBFFFFFF), Color(0xFF0A5C3A),
-                                Modifier.align(Alignment.BottomStart).padding(6.dp),
-                            )
-                            if (isSel) {
-                                Badge("เลือก", p.accent, Color.White, Modifier.align(Alignment.TopEnd).padding(6.dp))
-                            }
+                    if (media.isNotEmpty()) {
+                        if (files.isNotEmpty()) {
+                            item(key = "h_media", span = { GridItemSpan(maxLineSpan) }) { TrashHeader("รูปและวิดีโอ · ${media.size}") }
+                        }
+                        items(media, key = { it.id }) { t -> TrashTile(t, t.id in sel, now) { vm.toggleTrashSelect(t.id) } }
+                    }
+                    if (files.isNotEmpty()) {
+                        item(key = "h_files", span = { GridItemSpan(maxLineSpan) }) { TrashHeader("ไฟล์และโฟลเดอร์ · ${files.size}") }
+                        items(files, key = { it.id }, span = { GridItemSpan(maxLineSpan) }) { t ->
+                            TrashFileRow(t, t.id in sel, now) { vm.toggleTrashSelect(t.id) }
                         }
                     }
                 }
@@ -172,6 +161,70 @@ fun TrashScreen(vm: MainViewModel, onTab: (String) -> Unit) {
                 dismissButton = { TextButton(onClick = { confirm = false }) { Text("ยกเลิก") } },
             )
         }
+    }
+}
+
+@Composable
+private fun TrashHeader(text: String) {
+    val p = LocalPalette.current
+    Text(text, color = p.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+}
+
+@Composable
+private fun TrashTile(t: TrashItem, selected: Boolean, now: Long, onToggle: () -> Unit) {
+    val p = LocalPalette.current
+    val shape = RoundedCornerShape(14.dp)
+    Box(
+        Modifier
+            .aspectRatio(1f)
+            .clip(shape)
+            .border(BorderStroke(if (selected) 3.dp else 1.dp, if (selected) p.accent else p.cardBorder), shape)
+            .clickable(role = Role.Checkbox, onClick = onToggle),
+    ) {
+        Thumb(t.thumbModel, Modifier.fillMaxSize(), sizePx = 300)
+        if (t.category == Category.VIDEO) BoxScopePlay(Modifier.align(Alignment.Center), size = 32.dp)
+        Badge(
+            "เหลือ ${t.daysLeft(now)} วัน",
+            Color(0xEBFFFFFF), Color(0xFF0A5C3A),
+            Modifier.align(Alignment.BottomStart).padding(6.dp),
+        )
+        if (selected) Badge("เลือก", p.accent, if (p.dark) Color(0xFF052E1C) else Color.White, Modifier.align(Alignment.TopEnd).padding(6.dp))
+    }
+}
+
+/** Documents and folders look alike as tiles, so they show their name, old place, size and days left. */
+@Composable
+private fun TrashFileRow(t: TrashItem, selected: Boolean, now: Long, onToggle: () -> Unit) {
+    val p = LocalPalette.current
+    val shape = RoundedCornerShape(16.dp)
+    val folder = t.mime == "inode/directory"
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 62.dp)
+            .clip(shape)
+            .background(p.card)
+            .border(BorderStroke(if (selected) 2.dp else 1.dp, if (selected) p.accent else p.cardBorder), shape)
+            .clickable(role = Role.Checkbox, onClick = onToggle)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (folder) {
+            Box(
+                Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF0F766E)),
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.Rounded.Folder, contentDescription = "โฟลเดอร์", tint = Color.White, modifier = Modifier.size(24.dp)) }
+        } else {
+            ExtTile(t.displayName, Modifier.size(42.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(t.displayName, color = p.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            val place = t.relativePath?.trim('/')?.ifEmpty { null } ?: "ที่เก็บข้อมูลหลัก"
+            Text(place, color = p.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("${formatBytes(t.sizeBytes)} · เหลือ ${t.daysLeft(now)} วัน", color = p.muted, fontSize = 11.sp, maxLines = 1)
+        }
+        if (selected) Badge("เลือก", p.accent, if (p.dark) Color(0xFF052E1C) else Color.White)
     }
 }
 
@@ -281,7 +334,7 @@ fun SettingsScreen(vm: MainViewModel, onTab: (String) -> Unit) {
             DocumentsSection(vm, s)
             MemorySection(vm)
             Text(
-                "MeClean 1.5.1 · ทำงานในเครื่อง ไม่อัปโหลดรูป",
+                "MeClean 1.6 · ทำงานในเครื่อง ไม่อัปโหลดรูป",
                 color = p.muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 4.dp),
             )
         }

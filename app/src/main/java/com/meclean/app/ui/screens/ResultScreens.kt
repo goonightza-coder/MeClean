@@ -1,5 +1,6 @@
 package com.meclean.app.ui.screens
 
+import com.meclean.app.model.autoSelectable
 import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -162,6 +163,11 @@ fun GroupsScreen(
         val all = result?.groups.orEmpty()
         val counts = Category.values().associateWith { c -> all.count { it.category == c } }
         val shown = visibleGroups(result, tab, filter)
+        // picks of this tab that the current filter hides: they are never moved from here
+        val hiddenPicks = if (filter == GroupFilter.ALL || selected.isEmpty()) 0 else {
+            val shownIds = shown.map { it.id }.toHashSet()
+            all.filter { it.category == tab && it.id !in shownIds }.sumOf { g -> g.items.count { it.image.id in selected } }
+        }
         Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
             Spacer(Modifier.height(14.dp))
             Text("ผลสแกน", color = p.text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
@@ -240,6 +246,17 @@ fun GroupsScreen(
                         }
                     }
                 }
+            }
+            if (hiddenPicks > 0) {
+                Spacer(Modifier.height(8.dp))
+                NoteBox("เลือกไว้อีก $hiddenPicks รายการในตัวกรองอื่น จะไม่ถูกย้ายในครั้งนี้", Modifier.fillMaxWidth())
+            }
+            if (tab != Category.FOLDER && shown.any { !it.kind.autoSelectable }) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "\"เลือกอัตโนมัติ\" เลือกเฉพาะไฟล์ที่ตรงกันทุกไบต์ ที่แค่คล้ายกันต้องเลือกเอง",
+                    color = p.muted, fontSize = 12.sp, lineHeight = 17.sp,
+                )
             }
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -719,7 +736,12 @@ fun DoneScreen(vm: MainViewModel, onHome: () -> Unit, onTrash: () -> Unit) {
             if (b != null) {
                 val what = if (b.kind == BatchKind.FOLDER) "ลบ ${b.label} แล้ว" else "ย้าย ${b.label} เข้าถังขยะแล้ว"
                 Text(what, color = p.text, fontSize = 15.sp, textAlign = TextAlign.Center)
-                Text("ได้พื้นที่คืน ${formatBytes(b.bytes)}", color = p.accent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    if (b.kind == BatchKind.FOLDER) "ได้พื้นที่คืน ${formatBytes(b.bytes)}"
+                    else if (b.undone) "กู้คืนกลับที่เดิมแล้ว"
+                    else "รอคืน ${formatBytes(b.bytes)} เมื่อลบถาวร",
+                    color = p.accent, fontSize = 20.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
+                )
 
                 val before = b.spaceBefore ?: storage
                 val after = b.spaceAfter ?: storage
@@ -740,9 +762,9 @@ fun DoneScreen(vm: MainViewModel, onHome: () -> Unit, onTrash: () -> Unit) {
                         Text("ทั้งหมด ${gbText(after.totalBytes)} GB", color = p.muted, fontSize = 12.sp)
                     }
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && b.kind == BatchKind.SYSTEM) {
+                if (b.kind != BatchKind.FOLDER && !b.undone) {
                     NoteBox(
-                        "ไฟล์ในถังขยะของระบบ (Android 11+) ยังกินพื้นที่อยู่จนครบ 30 วันหรือจนกว่าจะลบถาวร ตัวเลขพื้นที่ว่างจึงเพิ่มไม่เต็มจำนวน",
+                        "ไฟล์ในถังขยะยังกินพื้นที่อยู่ จะได้พื้นที่คืนเมื่อลบถาวรในหน้าถังขยะ หรือเมื่อครบ 30 วัน",
                         Modifier.fillMaxWidth(),
                     )
                 }

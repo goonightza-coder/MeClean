@@ -163,6 +163,8 @@ data class CleanDone(
     val trashedBytes: Long = 0L,
     /** Trash batch of [trashedBytes] (0 = none). */
     val batchId: Long = 0L,
+    /** Score once [trashedBytes] are deleted for good. */
+    val scoreWhenPurged: Int = scoreAfter,
 )
 
 /** Last device-cleaning numbers for the home row (score -1 = never scanned). */
@@ -416,6 +418,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         _selected.value = ids
+        if (groups.isNotEmpty() && groups.none { it.kind.autoSelectable }) {
+            message("กลุ่มที่แสดงอยู่แค่คล้ายกัน ไม่ได้ตรงกันทุกไบต์ ต้องเลือกเองทีละกลุ่ม")
+        }
     }
 
     /** Select the engine's suggestion for one group (used by the review screen button). */
@@ -1167,7 +1172,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     deletedBytes = deletedBytes,
                     trashedBytes = trashedBytes,
                     batchId = batchId,
-                )
+                    scoreWhenPurged = cleanScore(junkLeft, after.totalBytes, after.freeBytes + trashedBytes),
+                    )
                 app.settings.cleanJunkBytes = junkLeft
                 app.settings.cleanScore = scoreAfter
                 app.settings.lastCleanedMs = System.currentTimeMillis()

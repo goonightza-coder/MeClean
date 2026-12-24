@@ -110,7 +110,7 @@ fun PermissionScreen(onAllow: () -> Unit, onLater: () -> Unit) {
             GlassCard(modifier = Modifier.fillMaxWidth(), corner = 22.dp, padding = 18.dp) {
                 Bullet(Icons.Outlined.Lock, "ทำงานในเครื่องทั้งหมด", "ไม่อัปโหลดรูปขึ้นอินเทอร์เน็ต")
                 Spacer(Modifier.height(16.dp))
-                Bullet(Icons.Outlined.Delete, "ลบเข้าถังขยะก่อนเสมอ", "กู้คืนได้ภายใน 30 วัน และมีปุ่มเลิกทำ")
+                Bullet(Icons.Outlined.Delete, "รูปและไฟล์เข้าถังขยะก่อน", "กู้คืนได้ภายใน 30 วัน มีแค่แคชและโฟลเดอร์ว่างที่ลบทันที")
                 Spacer(Modifier.height(16.dp))
                 Bullet(Icons.Outlined.CheckCircle, "คุณเป็นคนยืนยันทุกครั้ง", "แอปแค่แนะนำ ไม่ลบเองโดยไม่ถาม")
             }
