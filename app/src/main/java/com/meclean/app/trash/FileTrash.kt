@@ -1,5 +1,7 @@
 package com.meclean.app.trash
 
+import org.json.JSONObject
+import org.json.JSONArray
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
@@ -37,6 +39,9 @@ data class FileTrashResult(val batchId: Long, val moved: List<MediaImage>, val f
  * stored in the index (column is_dir marks them). Permanent delete of a folder never follows
  * symlinks and never leaves the trash dir.
  *
+ * The index is app-private and dies with the app, the files do not. A copy ([INDEX_NAME]) is kept
+ * next to them, and [recoverIndex] brings back entries after a re-install.
+ *
  * All suspend functions run on Dispatchers.IO under one Mutex and never throw.
  */
 class FileTrash(context: Context) {
@@ -44,13 +49,21 @@ class FileTrash(context: Context) {
     private val appContext: Context = context.applicationContext
     private val db = Db(appContext)
     private val mutex = Mutex()
+    private var recovered = false
 
     // =====================================================================================
     // public API
     // =====================================================================================
 
     suspend fun moveToTrash(items: List<MediaImage>): FileTrashResult = withContext(Dispatchers.IO) {
-        mutex.withLock { moveBlocking(items) }
+        mutex.withLock {
+            recoverIndex()
+            try {
+                moveBlocking(items)
+            } finally {
+                writeIndex()
+            }
+        }
     }
 
     /** Restores a whole batch. Returns the number of files restored. */
@@ -59,6 +72,7 @@ class FileTrash(context: Context) {
             try {
                 val n = restoreRows(db.itemsForBatch(batchId))
                 db.deleteEmptyBatches()
+                writeIndex()
                 n
             } catch (e: Exception) {
                 0
@@ -69,6 +83,7 @@ class FileTrash(context: Context) {
     suspend fun list(): List<TrashItem> = withContext(Dispatchers.IO) {
         mutex.withLock {
             try {
+                recoverIndex()
                 listBlocking()
             } catch (e: Exception) {
                 emptyList()
@@ -82,6 +97,7 @@ class FileTrash(context: Context) {
             try {
                 val n = restoreRows(db.itemsByIds(toRowIds(ids)))
                 db.deleteEmptyBatches()
+                writeIndex()
                 n
             } catch (e: Exception) {
                 0
@@ -94,6 +110,7 @@ class FileTrash(context: Context) {
             try {
                 val n = deleteRows(db.itemsByIds(toRowIds(ids)))
                 db.deleteEmptyBatches()
+                writeIndex()
                 n
             } catch (e: Exception) {
                 0
@@ -106,6 +123,7 @@ class FileTrash(context: Context) {
         mutex.withLock {
             try {
                 if (!storageVisible()) return@withLock 0
+                recoverIndex()
                 val cutoff = System.currentTimeMillis() - keepDays.coerceAtLeast(0).toLong() * DAY_MS
                 val dir = trashDir()
                 val all = db.allItems()
@@ -120,6 +138,7 @@ class FileTrash(context: Context) {
                 }
                 val n = deleteRows(expired)
                 db.deleteEmptyBatches()
+                writeIndex()
                 n
             } catch (e: Exception) {
                 0
@@ -161,6 +180,91 @@ class FileTrash(context: Context) {
         if (!granted) return false
         val dir = trashDir() ?: return false
         return !dir.exists() || dir.listFiles() != null
+    }
+
+    /** Writes the copy of the index into the trash folder (temp file + rename). Best effort. */
+    private fun writeIndex() {
+        try {
+            if (!recovered || !storageVisible()) return // never overwrite an index not read yet
+            val dir = trashDir() ?: return
+            if (!dir.isDirectory) return
+            val rows = JSONArray()
+            for (r in db.allItems()) {
+                rows.put(
+                    JSONObject().put("o", r.originalPath).put("t", r.trashedName).put("s", r.sizeBytes)
+                        .put("n", r.displayName).put("m", r.mime).put("at", r.trashedAtMs).put("d", r.isDir)
+                )
+            }
+            val tmp = File(dir, "$INDEX_NAME.tmp")
+            tmp.writeText(JSONObject().put("v", 1).put("items", rows).toString())
+            if (!tmp.renameTo(File(dir, INDEX_NAME))) tmp.delete()
+        } catch (e: Exception) {
+            // the database is still the main index
+        }
+    }
+
+    /**
+     * Once per run: files in the trash folder the database does not know (the app was re-installed
+     * or its data cleared) are added again, from the index copy when there is one. Without it the
+     * original folder is unknown: such files are restored to Download/MeClean Restored, and their
+     * 30 days start now.
+     */
+    private fun recoverIndex() {
+        if (recovered || !storageVisible()) return
+        try {
+            val dir = trashDir() ?: return
+            val files = dir.listFiles()
+            if (files == null) {
+                recovered = !dir.exists()
+                return
+            }
+            val known = db.allItems().map { it.trashedName }.toHashSet()
+            val unknown = files.filter { it.name !in known && !it.name.startsWith(".") }
+            if (unknown.isNotEmpty()) {
+                val saved = readIndex(dir)
+                val root = StorageWalker.root()?.absolutePath ?: return
+                val now = System.currentTimeMillis()
+                val batchId = db.insertBatch(now)
+                if (batchId <= 0L) return
+                for (f in unknown) {
+                    if (StorageWalker.isSymlink(f)) continue
+                    val o = saved[f.name]
+                    val isDir = f.isDirectory
+                    val name = f.name.replaceFirst(TRASH_PREFIX, "").ifEmpty { f.name }
+                    db.insertItem(
+                        batchId = batchId,
+                        originalPath = o?.optString("o")?.takeIf { it.startsWith("$root/") } ?: "$root/Download/MeClean Restored/$name",
+                        trashedName = f.name,
+                        sizeBytes = if (isDir) treeSize(f).coerceAtLeast(0L) else f.length(),
+                        displayName = o?.optString("n")?.ifEmpty { null } ?: name,
+                        mime = if (isDir) DIR_MIME else StorageWalker.mimeFor(StorageWalker.extensionOf(name)),
+                        trashedAtMs = o?.optLong("at")?.takeIf { it in 1L..now } ?: now,
+                        isDir = isDir,
+                    )
+                }
+                db.deleteEmptyBatches()
+            }
+            recovered = true
+            writeIndex()
+        } catch (e: Exception) {
+            // try again next time
+        }
+    }
+
+    private fun readIndex(dir: File): Map<String, JSONObject> {
+        val out = HashMap<String, JSONObject>()
+        try {
+            val f = File(dir, INDEX_NAME)
+            if (!f.isFile) return out
+            val a = JSONObject(f.readText()).getJSONArray("items")
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                out[o.getString("t")] = o
+            }
+        } catch (e: Exception) {
+            // unreadable: the files are still recovered, without their old folder
+        }
+        return out
     }
 
     private fun trashDir(): File? {
@@ -786,5 +890,8 @@ class FileTrash(context: Context) {
         const val MAX_NAME_BYTES = 150
         const val MAX_TREE_ENTRIES = 500_000
         const val DIR_MIME = "inode/directory"
+        const val INDEX_NAME = ".meclean-index.json"
+        /** "b<batch>_<n>_" put in front by [uniqueTrashName]. */
+        val TRASH_PREFIX = Regex("^b\\d+_\\d+_")
     }
 }

@@ -392,7 +392,10 @@ fun ScanningScreen(vm: MainViewModel, onBackHome: () -> Unit, onFinished: () -> 
     val ctx = LocalContext.current
     LaunchedEffect(progress.phase) {
         when (progress.phase) {
-            ScanPhase.DONE -> onFinished()
+            ScanPhase.DONE -> {
+                progress.message?.let { Toast.makeText(ctx, it, Toast.LENGTH_LONG).show() }
+                onFinished()
+            }
             ScanPhase.ERROR -> {
                 Toast.makeText(ctx, "สแกนไม่สำเร็จ: ${progress.message ?: "ไม่ทราบสาเหตุ"}", Toast.LENGTH_LONG).show()
                 onBackHome()

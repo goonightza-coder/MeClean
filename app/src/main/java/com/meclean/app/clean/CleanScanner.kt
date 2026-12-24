@@ -196,7 +196,7 @@ class CleanScanner(context: Context) {
             reportWholeDir(run, dir, a, "", 1, null, "ชิ้นส่วนไฟล์ที่ระบบกู้มา", regenerable = false)
             return
         }
-        val orphan = topLevelOrphan(run, dir, name)
+        val orphan = topLevelOrphan(run, dir, name)?.let { checkedForUserFiles(it, 1) }
         if (orphan != null) run.orphans.add(orphan)
         // plain "cache" / "temp" folders count as cache only in a folder that is clearly an app's
         val lower = name.lowercase(Locale.ROOT)
@@ -235,7 +235,7 @@ class CleanScanner(context: Context) {
                 }
                 var orphan: Orphan? = null
                 if (PACKAGE_RE.matches(name) && !isInstalled(name, run.installed) && !isSystemLike(name)) {
-                    orphan = Orphan(child, mediaRel, CleanKind.ORPHAN, appLabel(name), name, run.fullVisibility)
+                    orphan = checkedForUserFiles(Orphan(child, mediaRel, CleanKind.ORPHAN, appLabel(name), name, run.fullVisibility), 3)
                     run.orphans.add(orphan)
                 }
                 // empty folders are never looked for under Android/ (apps expect their own folders)
@@ -505,6 +505,15 @@ class CleanScanner(context: Context) {
         // some other folder: maybe left by an app, maybe the user's own. Listed (never pre-ticked)
         // only when nothing inside changed for months, see buildItems.
         return Orphan(dir, "", CleanKind.UNKNOWN, name, null, recommended = false)
+    }
+
+    /**
+     * Looks through the WHOLE leftover folder first (cache sub-folders too). With anything personal
+     * inside it is not pre-ticked, and then its caches / installers are listed on their own.
+     */
+    private suspend fun checkedForUserFiles(o: Orphan, depth: Int): Orphan {
+        if (!o.recommended || !treeScan(o.dir, depth).second) return o
+        return Orphan(o.dir, o.parentRel, o.kind, o.label, o.packageName, recommended = false).also { it.hasUserFiles = true }
     }
 
     /** Packages that are often installed but hidden from package visibility: never call them leftovers. */

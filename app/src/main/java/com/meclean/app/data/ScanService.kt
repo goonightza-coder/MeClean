@@ -38,7 +38,13 @@ class ScanService : Service() {
         val app = application as MeCleanApp
         createChannel()
         val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0
-        ServiceCompat.startForeground(this, NOTIF_ID, buildProgress(app.scanRepo.progress.value), type)
+        try {
+            ServiceCompat.startForeground(this, NOTIF_ID, buildProgress(app.scanRepo.progress.value), type)
+        } catch (e: Exception) {
+            // Android 12+ / daily time limit used up (15+): scan on without the notification
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
         watcher?.cancel()
         watcher = scope.launch {
@@ -54,6 +60,15 @@ class ScanService : Service() {
             }
         }
         return START_NOT_STICKY
+    }
+
+    /**
+     * Android 15+: a dataSync service may run 6 hours a day in the background. When the time is up
+     * the system crashes the app unless the service stops at once. The scan keeps what it cached.
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        watcher?.cancel()
+        stopForegroundAndSelf()
     }
 
     private fun stopForegroundAndSelf() {

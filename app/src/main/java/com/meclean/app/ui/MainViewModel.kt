@@ -1,5 +1,6 @@
 package com.meclean.app.ui
 
+import com.meclean.app.data.ResultStore
 import android.app.Application
 import android.content.Context
 import android.content.Intent
@@ -23,7 +24,6 @@ import com.meclean.app.clean.CleanResult
 import com.meclean.app.clean.CleanScanner
 import com.meclean.app.clean.toMediaImage
 import com.meclean.app.data.CategoryProgress
-import com.meclean.app.data.Reminder
 import com.meclean.app.data.ScanService
 import com.meclean.app.data.formatBytes
 import com.meclean.app.data.StorageInfo
@@ -180,6 +180,9 @@ data class CleanUi(
     val error: String? = null,
 )
 
+/** Items per system trash / restore / delete request (bigger ones do not fit through Binder). */
+private const val MAX_REQUEST = 1000
+
 private enum class PendingAction { TRASH_SYSTEM, DELETE_ORIGINALS, UNDO_SYSTEM, RESTORE_SYSTEM, PURGE_SYSTEM }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -238,14 +241,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         r?.groups?.sumOf { g -> g.items.filter { it.image.id in sel }.sumOf { it.image.sizeBytes } } ?: 0L
     }.stateIn(viewModelScope, SharingStarted.Eagerly, 0L)
 
-    /** Selected item count in the current tab (the number on the delete button). */
-    val selectedInTab: StateFlow<Int> = combine(result, _selected, _tab) { r, sel, t ->
-        r?.groups?.filter { it.category == t }?.sumOf { g ->
+    /** Selected items among the groups on screen (tab + filter): the number on the delete button. */
+    val selectedInTab: StateFlow<Int> = combine(result, _selected, _tab, _filter) { r, sel, t, f ->
+        visibleGroups(r, t, f).sumOf { g ->
             val n = g.items.count { it.image.id in sel }
             // one item of a duplicate group is always kept, even if every item is ticked
             if (!g.kind.singleItems && n == g.items.size && n > 0) n - 1 else n
-        } ?: 0
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+            }
+            }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
     // state of the system dialog / app-trash batch currently in flight (guarded by _busy)
     private var pendingAction: PendingAction? = null
@@ -253,6 +256,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingImages: List<MediaImage> = emptyList()
     private var pendingTrashIds: List<Long> = emptyList()
     private var pendingSpaceBefore: StorageSnapshot? = null
+
+    /** Rest of a big selection: one system request takes at most [MAX_REQUEST] items. */
+    private var pendingQueue: List<List<MediaImage>> = emptyList()
+    private var pendingDone: List<MediaImage> = emptyList()
 
     /** Text of the crash of the previous run, shown once on start (null = none). */
     private val _crashReport = MutableStateFlow<String?>(null)
@@ -443,17 +450,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ---------- move to trash / delete ----------
 
     /**
-     * Items to remove from the current tab ([onlyGroupId] = only that group). In duplicate groups
+     * Items to remove among the groups on screen ([onlyGroupId] = only that group). In duplicate groups
      * one item is always kept, even if the user ticked all of them.
      */
     private fun pickedItems(onlyGroupId: Long?): List<MediaImage> {
         val r = result.value ?: return emptyList()
         val sel = _selected.value
-        val tab = _tab.value
         val out = ArrayList<MediaImage>()
-        for (g in r.groups) {
-            if (onlyGroupId != null && g.id != onlyGroupId) continue
-            if (onlyGroupId == null && g.category != tab) continue
+        // never touch picks hidden by the filter: the user cannot see them
+        val groups = if (onlyGroupId != null) r.groups.filter { it.id == onlyGroupId } else visibleGroups(r, _tab.value, _filter.value)
+        for (g in groups) {
             val picked = g.items.filter { it.image.id in sel }
             if (picked.isEmpty()) continue
             val toDelete = if (!g.kind.singleItems && picked.size == g.items.size) {
@@ -490,10 +496,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
                         // Android 11+: system trash, no copy and no extra free space needed
                         try {
-                            val sender = SystemTrash.trashRequest(app, media.map { Uri.parse(it.uri) })
-                            pendingAction = PendingAction.TRASH_SYSTEM
-                            pendingImages = media
-                            send(UiEvent.LaunchSystem(sender))
+                            // one photo that is already gone would make Android refuse the whole request
+                            val alive = ResultStore.existingMediaIds(app.contentResolver, media.map { it.id })
+                            val gone = media.filter { it.id !in alive }
+                            if (gone.isNotEmpty()) {
+                                val ids = gone.map { it.id }.toSet()
+                                repo.removeImages(ids)
+                                _selected.value = _selected.value - ids
+                                message("ข้าม ${gone.size} รายการที่ถูกลบหรือย้ายไปก่อนแล้ว")
+                            }
+                            val parts = media.filter { it.id in alive }.chunked(MAX_REQUEST)
+                            if (parts.isEmpty()) {
+                                clearPending()
+                            } else {
+                                if (parts.size > 1) message("เลือกไว้เยอะ ระบบจะถามยืนยัน ${parts.size} ครั้ง")
+                                val sender = SystemTrash.trashRequest(app, parts[0].map { Uri.parse(it.uri) })
+                                pendingAction = PendingAction.TRASH_SYSTEM
+                                pendingImages = parts[0]
+                                pendingQueue = parts.drop(1)
+                                pendingDone = emptyList()
+                                send(UiEvent.LaunchSystem(sender))
+                            }
                         } catch (e: Exception) {
                             clearPending()
                             message("ระบบไม่อนุญาตให้ย้ายเข้าถังขยะ: ${e.message}")
@@ -532,17 +555,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (involved.isEmpty()) return picked
         val survivors = involved.flatMap { g -> g.items.filter { it.image.id !in pickedIds }.map { it.image } }
         val mediaIds = survivors.filter { it.category == Category.IMAGE || it.category == Category.VIDEO }.map { it.id }
-        val aliveMedia = HashSet<Long>()
-        for (chunk in mediaIds.chunked(400)) {
-            val sel = MediaStore.Files.FileColumns._ID + " IN (" + chunk.joinToString(",") + ")"
-            try {
-                app.contentResolver.query(
-                    MediaStore.Files.getContentUri("external"), arrayOf(MediaStore.Files.FileColumns._ID), sel, null, null,
-                )?.use { c -> while (c.moveToNext()) aliveMedia.add(c.getLong(0)) }
-            } catch (e: Exception) {
-                // cannot check: be safe and treat them as gone
-            }
-        }
+        // cannot check = treat as gone, so the last copy is never removed on a guess
+        val aliveMedia = ResultStore.existingMediaIds(app.contentResolver, mediaIds, onError = false)
         val drop = HashSet<Long>()
         for (g in involved) {
             val alive = g.items.any { gi ->
@@ -634,11 +648,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
+            var waiting = false // the next system dialog of the same action is on its way
             try {
                 when (action) {
                     PendingAction.TRASH_SYSTEM -> {
-                        val images = pendingImages
-                        if (confirmed) {
+                        if (confirmed) pendingDone = pendingDone + pendingImages
+                        if (confirmed && pendingQueue.isNotEmpty()) {
+                            val next = pendingQueue[0]
+                            val sender = try {
+                                SystemTrash.trashRequest(app, next.map { Uri.parse(it.uri) })
+                            } catch (e: Exception) {
+                                message("รายการที่เหลือย้ายไม่สำเร็จ: ${e.message}")
+                                null
+                            }
+                            if (sender != null) {
+                                pendingImages = next
+                                pendingQueue = pendingQueue.drop(1)
+                                waiting = true
+                                send(UiEvent.LaunchSystem(sender))
+                                return@launch
+                            }
+                        }
+                        val images = pendingDone
+                        if (images.isNotEmpty()) {
                             val ids = images.map { it.id }.toSet()
                             repo.removeImages(ids)
                             _selected.value = _selected.value - ids
@@ -680,10 +712,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     PendingAction.DELETE_ORIGINALS -> Unit // not used with a dialog
-                }
-            } finally {
-                clearPending()
-            }
+                        }
+                    } finally {
+                        if (!waiting) clearPending()
+                    }
         }
     }
 
@@ -722,6 +754,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pendingBatchId = 0L
         pendingImages = emptyList()
         pendingTrashIds = emptyList()
+        pendingQueue = emptyList()
+        pendingDone = emptyList()
         pendingSpaceBefore = null
         _busy.value = false
     }
@@ -735,13 +769,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 clearPending()
                 return
             }
-            try {
-                val sender = SystemTrash.restoreRequest(app, b.uris.map { Uri.parse(it) })
-                pendingAction = PendingAction.UNDO_SYSTEM
-                send(UiEvent.LaunchSystem(sender))
-            } catch (e: Exception) {
-                clearPending()
-                message("กู้คืนไม่สำเร็จ: ${e.message}")
+            viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    val inTrash = SystemTrash.list(app).mapNotNull { it.contentUri }.toHashSet()
+                    val uris = b.uris.filter { it in inTrash }
+                    if (uris.isEmpty()) {
+                        clearPending()
+                        message("ไม่พบรายการนี้ในถังขยะแล้ว อาจกู้คืนหรือลบถาวรไปก่อนหน้านี้")
+                    } else {
+                        if (uris.size > MAX_REQUEST) message("กู้คืนได้ครั้งละ $MAX_REQUEST รายการ ที่เหลือกู้ได้ในหน้าถังขยะ")
+                        val sender = SystemTrash.restoreRequest(app, uris.take(MAX_REQUEST).map { Uri.parse(it) })
+                        pendingAction = PendingAction.UNDO_SYSTEM
+                        send(UiEvent.LaunchSystem(sender))
+                    }
+                } catch (e: Exception) {
+                    clearPending()
+                    message("กู้คืนไม่สำเร็จ: ${e.message}")
+                }
             }
             return
         }
@@ -825,10 +869,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (systemItems.isEmpty()) message(if (restore) "กู้คืนแล้ว $n รายการ" else "ลบถาวร $n รายการ")
                 }
                 if (systemItems.isNotEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    val uris = systemItems.mapNotNull { it.contentUri }.map { Uri.parse(it) }
+                    // the list may be old: a request naming an item that is gone is refused as a whole
+                    val still = SystemTrash.list(app).map { it.id }.toHashSet()
+                    val live = systemItems.filter { it.id in still }.take(MAX_REQUEST)
+                    if (live.isEmpty()) {
+                        refreshTrashInternal()
+                        message("รายการที่เลือกไม่อยู่ในถังขยะแล้ว")
+                        return@launch
+                    }
+                    if (systemItems.size > MAX_REQUEST) message("ระบบทำได้ครั้งละ $MAX_REQUEST รายการ กดอีกครั้งสำหรับที่เหลือ")
+                    val uris = live.mapNotNull { it.contentUri }.map { Uri.parse(it) }
                     val sender = if (restore) SystemTrash.restoreRequest(app, uris) else SystemTrash.deleteRequest(app, uris)
                     pendingAction = if (restore) PendingAction.RESTORE_SYSTEM else PendingAction.PURGE_SYSTEM
-                    pendingTrashIds = systemItems.map { it.id }
+                    pendingTrashIds = live.map { it.id }
                     handedToDialog = true
                     send(UiEvent.LaunchSystem(sender))
                 }
@@ -844,15 +897,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ---------- settings ----------
 
     fun updateSettings(transform: (UiSettings) -> UiSettings) {
-        val before = settings.value
         app.settings.update(transform)
-        val after = settings.value
-        if (before.reminderEnabled != after.reminderEnabled ||
-            before.reminderDay != after.reminderDay ||
-            before.reminderHour != after.reminderHour
-        ) {
-            Reminder.apply(app)
-        }
     }
 
     fun lastScanMs(): Long = app.settings.lastScanMs
@@ -1089,13 +1134,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     st.copy(result = nr)
                 }
                 _cleanSelected.value = _cleanSelected.value - gone
+                repo.removePaths(doneItems.filter { !it.isDir }.map { it.path }.toSet(), doneDirs)
                 val after = StorageInfo.read(app)
                 _storage.value = after
                 _lastBatch.update { b -> b?.copy(spaceAfter = after) }
                 val junkLeft = left?.recommendedBytes() ?: 0L
-                // trashed bytes still use space, but they are no longer junk to find
-                val scoreAfter = cleanScore(junkLeft, after.totalBytes, after.freeBytes + trashedBytes)
-                    .coerceAtLeast(scoreBefore)
+                // what sits in the trash still uses space: it counts as junk until it is deleted for good
+                val scoreAfter = cleanScore(junkLeft + trashedBytes, after.totalBytes, after.freeBytes)
                 _cleanDone.value = CleanDone(
                     scoreBefore = scoreBefore,
                     scoreAfter = scoreAfter,
@@ -1133,7 +1178,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val n = if (ids.isEmpty()) 0 else fileTrash.deletePermanently(ids)
                 val after = StorageInfo.read(app)
                 _storage.value = after
+                val score = cleanScore(app.settings.cleanJunkBytes, after.totalBytes, after.freeBytes)
+                app.settings.cleanScore = score
+                refreshCleanSummary()
                 _cleanDone.value = d.copy(
+                    scoreAfter = score,
                     deletedBytes = d.deletedBytes + (if (n > 0) d.trashedBytes else 0L),
                     trashedBytes = 0L,
                     batchId = 0L,

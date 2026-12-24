@@ -44,9 +44,9 @@ class MeCleanApp : Application(), ImageLoaderFactory {
             com.meclean.app.data.CrashLog.install(this)
         } catch (e: Exception) {
         }
-        // re-arm the weekly reminder (alarms are lost on app update / force stop)
+        // the weekly reminder is gone: drop the alarm of an older version
         try {
-            Reminder.apply(this)
+            Reminder.cancelOld(this)
         } catch (e: Exception) {
         }
     }

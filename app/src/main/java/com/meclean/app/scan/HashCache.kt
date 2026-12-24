@@ -79,13 +79,21 @@ class HashCache(context: Context) :
                 "sig_failed INTEGER NOT NULL DEFAULT 0, " +
                 "emb_failed INTEGER NOT NULL DEFAULT 0, " +
                 "gray32 BLOB, " +
-                "embedding BLOB)"
+                "embedding BLOB, " +
+                "sig_ver INTEGER NOT NULL DEFAULT 2)"
         )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        db.execSQL("DROP TABLE IF EXISTS $TABLE")
-        onCreate(db)
+        // v2: transparent pictures are analysed over grey. Old rows get sig_ver 1; [loadAll] ignores
+        // them for formats that can be transparent, everything else keeps its cached work.
+        if (oldVersion == 1) {
+            onCreate(db)
+            db.execSQL("ALTER TABLE $TABLE ADD COLUMN sig_ver INTEGER NOT NULL DEFAULT 1")
+        } else {
+            db.execSQL("DROP TABLE IF EXISTS $TABLE")
+            onCreate(db)
+        }
     }
 
     override fun onDowngrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -125,12 +133,17 @@ class HashCache(context: Context) :
         for (img in images) byId[img.id] = img
         val out = HashMap<Long, Entry>(images.size * 2 + 16)
         try {
-            readableDatabase.rawQuery("SELECT $LIGHT_COLUMNS FROM $TABLE", null).use { c ->
+            readableDatabase.rawQuery("SELECT $LIGHT_COLUMNS, sig_ver FROM $TABLE", null).use { c ->
                 while (c.moveToNext()) {
                     val id = c.getLong(0)
                     val img = byId[id] ?: continue
                     if (c.getLong(1) != img.sizeBytes || c.getLong(2) != img.dateModifiedSec) continue
-                    out[id] = readEntry(c, false)
+                    val e = readEntry(c, false)
+                    out[id] = if (c.getInt(16) >= SIG_VERSION || img.mime !in ALPHA_MIMES) e else Entry(
+                        mediaId = e.mediaId, sizeBytes = e.sizeBytes, dateModifiedSec = e.dateModifiedSec,
+                        partialHash = e.partialHash, fullHash = e.fullHash,
+                        signature = null, signatureFailed = false, hasEmbedding = false, embedding = null, embeddingFailed = false,
+                    )
                 }
             }
         } catch (e: Exception) {
@@ -322,6 +335,8 @@ class HashCache(context: Context) :
                         cv.put("a_hash", sig.aHash)
                         cv.put("d_variants", longsToBytes(sig.dHashVariants))
                         cv.put("p_variants", longsToBytes(sig.pHashVariants))
+                        cv.put("sig_ver", SIG_VERSION)
+                        if (p.embedding == null) cv.putNull("embedding") // belongs to the older analysis
                         cv.put("sharpness", sig.sharpness)
                         cv.put("mean_luma", sig.meanLuma)
                         cv.put("sig_failed", FLAG_OFF)
@@ -396,7 +411,9 @@ class HashCache(context: Context) :
 
     companion object {
         const val DB_NAME = "meclean_scan_cache.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
+        private const val SIG_VERSION: Int = 2
+        private val ALPHA_MIMES = setOf("image/png", "image/webp", "image/gif", "image/avif")
         private const val TABLE = "image_cache"
         private const val BATCH_SIZE = 256
         private const val ID_CHUNK = 400

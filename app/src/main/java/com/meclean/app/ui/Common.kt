@@ -68,6 +68,7 @@ object Permissions {
         if (Build.VERSION.SDK_INT >= 33) {
             list.add(Manifest.permission.READ_MEDIA_IMAGES)
             list.add(Manifest.permission.READ_MEDIA_VIDEO)
+            if (Build.VERSION.SDK_INT >= 34) list.add(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
             list.add(Manifest.permission.POST_NOTIFICATIONS)
         } else {
             list.add(Manifest.permission.READ_EXTERNAL_STORAGE)
@@ -86,6 +87,25 @@ object Permissions {
         } else {
             ok(context, Manifest.permission.READ_EXTERNAL_STORAGE) &&
                 (Build.VERSION.SDK_INT > 29 || ok(context, Manifest.permission.WRITE_EXTERNAL_STORAGE))
+        }
+    }
+
+    /** Android 14+: the user allowed only some photos. Duplicates cannot be found that way. */
+    fun onlySelectedPhotos(context: Context): Boolean =
+        Build.VERSION.SDK_INT >= 34 && !ok(context, Manifest.permission.READ_MEDIA_IMAGES) &&
+            ok(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+
+    /** MeClean's page in the system settings (used once Android no longer shows the dialog). */
+    fun openAppSettings(context: Context) {
+        try {
+            context.startActivity(
+                android.content.Intent(
+                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    android.net.Uri.parse("package:" + context.packageName),
+                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        } catch (e: Exception) {
+            // no such page on this device
         }
     }
 

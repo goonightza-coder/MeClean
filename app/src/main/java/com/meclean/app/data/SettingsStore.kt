@@ -23,10 +23,6 @@ data class UiSettings(
     val nearVersions: Boolean = true,
     /** FILE: include hidden files. Off by default: hidden files are mostly app caches. */
     val includeHidden: Boolean = false,
-    /** Weekly reminder. [reminderDay] uses java.util.Calendar (SUNDAY = 1 .. SATURDAY = 7). */
-    val reminderEnabled: Boolean = false,
-    val reminderDay: Int = 1,
-    val reminderHour: Int = 10,
 )
 
 class SettingsStore(context: Context) {
@@ -54,9 +50,6 @@ class SettingsStore(context: Context) {
             fileTypes = types.ifEmpty { DEFAULT_FILE_TYPES },
             nearVersions = prefs.getBoolean("nearVersions", true),
             includeHidden = prefs.getBoolean("includeHidden", false),
-            reminderEnabled = prefs.getBoolean("reminderEnabled", false),
-            reminderDay = prefs.getInt("reminderDay", 1).coerceIn(1, 7),
-            reminderHour = prefs.getInt("reminderHour", 10).coerceIn(0, 23),
         )
     }
 
@@ -72,9 +65,6 @@ class SettingsStore(context: Context) {
             .putStringSet("fileTypes", HashSet(next.fileTypes))
             .putBoolean("nearVersions", next.nearVersions)
             .putBoolean("includeHidden", next.includeHidden)
-            .putBoolean("reminderEnabled", next.reminderEnabled)
-            .putInt("reminderDay", next.reminderDay)
-            .putInt("reminderHour", next.reminderHour)
             .apply()
         _state.value = next
     }

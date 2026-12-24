@@ -58,42 +58,59 @@ class ResultStore(private val context: Context) {
      * became meaningless. Runs off the main thread.
      */
     fun dropMissing(r: ScanResult): ScanResult {
+        // without (full) access MediaStore shows nothing: "not found" would then wipe the results
+        val canSee = com.meclean.app.ui.Permissions.mediaGranted(context) && com.meclean.app.ui.Permissions.videoGranted(context)
+        val filesOk = com.meclean.app.ui.Permissions.filesGranted(context)
         val media = r.groups.flatMap { it.items }
             .filter { it.image.category == Category.IMAGE || it.image.category == Category.VIDEO }
             .map { it.image.id }
-        val alive = existingMediaIds(context.contentResolver, media)
+        val alive = if (canSee) existingMediaIds(context.contentResolver, media) else media.toHashSet()
         val gone = HashSet<Long>()
         for (g in r.groups) for (it in g.items) {
             val img = it.image
             val exists = when (img.category) {
                 Category.IMAGE, Category.VIDEO -> img.id in alive
-                Category.FILE -> img.path?.let { File(it).isFile } ?: false
-                Category.FOLDER -> img.path?.let { File(it).isDirectory } ?: false
+                Category.FILE -> !filesOk || img.path?.let { File(it).isFile } ?: false
+                Category.FOLDER -> !filesOk || img.path?.let { File(it).isDirectory } ?: false
             }
             if (!exists) gone.add(img.id)
         }
         return if (gone.isEmpty()) r else r.copy(groups = pruneGroups(r.groups, gone))
     }
 
-    private fun existingMediaIds(resolver: ContentResolver, ids: List<Long>): Set<Long> {
-        val out = HashSet<Long>()
-        if (ids.isEmpty()) return out
-        val uri = MediaStore.Files.getContentUri("external")
-        for (chunk in ids.distinct().chunked(400)) {
-            val sel = MediaStore.Files.FileColumns._ID + " IN (" + chunk.joinToString(",") + ")"
-            try {
-                resolver.query(uri, arrayOf(MediaStore.Files.FileColumns._ID), sel, null, null)?.use { c ->
-                    while (c.moveToNext()) out.add(c.getLong(0))
-                }
-            } catch (e: Exception) {
-                // cannot check: assume they still exist rather than hiding results
-                out.addAll(chunk)
-            }
-        }
-        return out
-    }
-
     companion object {
+        /**
+         * Which of [ids] still are photos / videos the user can see. Files moved into MeClean's own
+         * trash keep their MediaStore id, so their path is checked as well. A failing query calls
+         * its ids [onError] (true = "assume they exist").
+         */
+        fun existingMediaIds(resolver: ContentResolver, ids: List<Long>, onError: Boolean = true): Set<Long> {
+            val out = HashSet<Long>()
+            if (ids.isEmpty()) return out
+            val uri = MediaStore.Files.getContentUri("external")
+            @Suppress("DEPRECATION")
+            val cols = arrayOf(MediaStore.Files.FileColumns._ID, MediaStore.Files.FileColumns.DATA)
+            for (chunk in ids.distinct().chunked(400)) {
+                val sel = MediaStore.Files.FileColumns._ID + " IN (" + chunk.joinToString(",") + ")"
+                try {
+                    val c = resolver.query(uri, cols, sel, null, null)
+                    if (c == null) {
+                        if (onError) out.addAll(chunk)
+                        continue
+                    }
+                    c.use {
+                        while (it.moveToNext()) {
+                            val path = if (it.isNull(1)) "" else it.getString(1) ?: ""
+                            if (!path.contains("/.MeCleanTrash/")) out.add(it.getLong(0))
+                        }
+                    }
+                } catch (e: Exception) {
+                    if (onError) out.addAll(chunk)
+                }
+            }
+            return out
+        }
+
         /** Removes [ids] from the groups and tidies them (same rules as after a deletion). */
         fun pruneGroups(groups: List<DuplicateGroup>, ids: Set<Long>): List<DuplicateGroup> {
             val out = ArrayList<DuplicateGroup>(groups.size)

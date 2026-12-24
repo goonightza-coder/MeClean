@@ -1,5 +1,8 @@
 package com.meclean.app.ui.nav
 
+import androidx.core.app.ActivityCompat
+import android.content.ContextWrapper
+import android.content.Context
 import android.app.Activity
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -36,6 +39,27 @@ import com.meclean.app.ui.screens.SettingsScreen
 import com.meclean.app.ui.screens.TrashScreen
 import com.meclean.app.ui.screens.ViewerScreen
 
+/** Says what is missing; once Android stops showing the dialog, opens the settings page instead. */
+private fun explainDenied(ctx: Context) {
+    if (Permissions.onlySelectedPhotos(ctx)) {
+        Toast.makeText(ctx, "ตอนนี้อนุญาตแค่บางรูป จึงหารูปซ้ำไม่ได้ เลือก \"อนุญาตทั้งหมด\" ในหน้าสิทธิ์รูปภาพและวิดีโอ", Toast.LENGTH_LONG).show()
+        Permissions.openAppSettings(ctx)
+        return
+    }
+    var c: Context? = ctx
+    while (c is ContextWrapper && c !is Activity) c = c.baseContext
+    val activity = c as? Activity
+    val canAsk = activity != null && Permissions.required()
+        .filter { it != android.Manifest.permission.POST_NOTIFICATIONS && it != "android.permission.READ_MEDIA_VISUAL_USER_SELECTED" }
+        .any { ActivityCompat.shouldShowRequestPermissionRationale(activity, it) }
+    if (canAsk) {
+        Toast.makeText(ctx, "ยังไม่ได้รับอนุญาต จึงสแกนหมวดนี้ไม่ได้", Toast.LENGTH_LONG).show()
+    } else {
+        Toast.makeText(ctx, "เปิดสิทธิ์รูปภาพและวิดีโอที่หน้านี้ > สิทธิ์", Toast.LENGTH_LONG).show()
+        Permissions.openAppSettings(ctx)
+    }
+}
+
 @Composable
 fun AppNav() {
     val vm: MainViewModel = viewModel()
@@ -51,15 +75,16 @@ fun AppNav() {
             vm.refreshBuckets()
             nav.navigate("home") { popUpTo("permission") { inclusive = true } }
         } else {
-            Toast.makeText(ctx, "ยังไม่ได้รับอนุญาต เปิดสิทธิ์รูปภาพได้ที่ การตั้งค่าระบบ > แอป > MeClean", Toast.LENGTH_LONG).show()
+            explainDenied(ctx)
         }
     }
 
     // permission dialog opened from a home category card (stays on the home screen)
     val catPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
         vm.refreshBuckets()
-        vm.refreshStorage()
-    }
+            vm.refreshStorage()
+            if (!Permissions.mediaGranted(ctx) || !Permissions.videoGranted(ctx)) explainDenied(ctx)
+        }
 
     // refresh the free-space numbers whenever the result changes (deleting items changes free space)
     val result by vm.result.collectAsStateWithLifecycle()

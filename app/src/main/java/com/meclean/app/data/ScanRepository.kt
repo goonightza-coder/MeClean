@@ -1,5 +1,6 @@
 package com.meclean.app.data
 
+import java.util.concurrent.atomic.AtomicInteger
 import com.meclean.app.MeCleanApp
 import com.meclean.app.model.Category
 import com.meclean.app.model.DuplicateGroup
@@ -45,6 +46,9 @@ data class CategoryProgress(
 class ScanRepository(private val app: MeCleanApp) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var job: Job? = null
+
+    /** Raised by every start / cancel: a job of an older run may still unwind and must stay silent. */
+    private val runId = AtomicInteger(0)
     private val store = ResultStore(app)
     val ignore = IgnoreStore(app)
 
@@ -105,24 +109,28 @@ class ScanRepository(private val app: MeCleanApp) {
         startedAtMs = System.currentTimeMillis()
         _progress.value = ScanProgress(phase = ScanPhase.READING_METADATA)
         _categories.value = order.associateWith { CategoryProgress() }
+        val me = runId.incrementAndGet()
+        val previous = job
         job = scope.launch {
+            previous?.join() // a cancelled run may still be inside one long native call
             val newGroups = ArrayList<DuplicateGroup>()
             val scanned = HashSet<Category>()
             var images = -1
             var imageBytes = 0L
             var lastError: String? = null
+            val failedCats = ArrayList<String>()
             try {
                 for (c in order) {
                     updateCat(c) { it.copy(state = CatState.RUNNING) }
                     try {
                         val found: List<DuplicateGroup> = if (c == Category.IMAGE) {
-                            val r = app.newScanner().scan(settings) { p -> onCategoryProgress(c, p, IMAGE_PHASES, newGroups) }
+                            val r = app.newScanner().scan(settings) { p -> if (runId.get() == me) onCategoryProgress(c, p, IMAGE_PHASES, newGroups) }
                             images = r.totalImages
                             imageBytes = r.totalBytes
                             r.groups.map { if (it.category == Category.IMAGE) it else it.copy(category = Category.IMAGE) }
                         } else {
                             app.categoryScanner(c).scan(settings, groupIdBase(c)) { p ->
-                                onCategoryProgress(c, p, OTHER_PHASES, newGroups)
+                                if (runId.get() == me) onCategoryProgress(c, p, OTHER_PHASES, newGroups)
                             }.map { if (it.category == c) it else it.copy(category = c) }
                         }
                         newGroups.addAll(found)
@@ -132,6 +140,7 @@ class ScanRepository(private val app: MeCleanApp) {
                         throw e
                     } catch (e: Throwable) {
                         lastError = e.message ?: e.javaClass.simpleName
+                        failedCats.add(CATEGORY_NAMES.getValue(c))
                         updateCat(c) { it.copy(state = CatState.FAILED, message = lastError) }
                     }
                 }
@@ -161,14 +170,16 @@ class ScanRepository(private val app: MeCleanApp) {
                     total = 1,
                     groupsFound = merged.size,
                     savableBytes = merged.sumOf { it.savableBytes },
-                )
+                    message = if (failedCats.isEmpty()) null
+                    else "หมวด${failedCats.joinToString(", ")}สแกนไม่สำเร็จ ($lastError) ผลที่แสดงของหมวดนี้เป็นของครั้งก่อน",
+                    )
             } catch (e: CancellationException) {
-                _progress.value = ScanProgress(phase = ScanPhase.CANCELLED)
+                if (runId.get() == me) _progress.value = ScanProgress(phase = ScanPhase.CANCELLED)
                 throw e
             } catch (e: Throwable) {
-                _progress.value = ScanProgress(phase = ScanPhase.ERROR, message = e.message)
+                if (runId.get() == me) _progress.value = ScanProgress(phase = ScanPhase.ERROR, message = e.message)
             } finally {
-                ScanPause.set(false)
+                if (runId.get() == me) ScanPause.set(false)
             }
         }
     }
@@ -206,8 +217,11 @@ class ScanRepository(private val app: MeCleanApp) {
     }
 
     fun cancel() {
+        if (!isRunning) return
+        runId.incrementAndGet()
         job?.cancel()
         ScanPause.set(false)
+        _progress.value = ScanProgress(phase = ScanPhase.CANCELLED)
     }
 
     /** Saves the latest result (not a snapshot), so out-of-order saves can never win. */
@@ -220,6 +234,31 @@ class ScanRepository(private val app: MeCleanApp) {
         if (isRunning) removedDuringScan.addAll(ids)
         _result.update { cur -> cur?.copy(groups = ResultStore.pruneGroups(cur.groups, ids)) }
         persist()
+    }
+
+    /**
+     * Files / folders moved or deleted by the device cleaner ([files], [dirs] = absolute paths): the
+     * same files must leave the duplicate results too, or they would count as a copy that is kept.
+     */
+    fun removePaths(files: Set<String>, dirs: Set<String>) {
+        if (files.isEmpty() && dirs.isEmpty()) return
+        val root = com.meclean.app.scan.StorageWalker.root()?.absolutePath?.trimEnd('/') ?: return
+        fun gone(path: String): Boolean {
+            if (path in files) return true
+            var p = path
+            while (p.length > root.length) {
+                if (p in dirs) return true
+                p = p.substringBeforeLast('/', "")
+            }
+            return false
+        }
+        val ids = HashSet<Long>()
+        for (g in _result.value?.groups.orEmpty()) for (it in g.items) {
+            val m = it.image
+            val path = m.path ?: m.relativePath?.let { rel -> "$root/${rel.trim('/')}/${m.displayName}" } ?: continue
+            if (gone(path)) ids.add(m.id)
+        }
+        if (ids.isNotEmpty()) removeImages(ids)
     }
 
     /** "Not a duplicate": remember the group and hide it. */
@@ -247,6 +286,9 @@ class ScanRepository(private val app: MeCleanApp) {
 
     companion object {
         val ORDER = listOf(Category.IMAGE, Category.VIDEO, Category.FILE, Category.FOLDER)
+        private val CATEGORY_NAMES = mapOf(
+            Category.IMAGE to "รูปภาพ", Category.VIDEO to "วิดีโอ", Category.FILE to "ไฟล์", Category.FOLDER to "โฟลเดอร์ว่าง",
+        )
         private val IMAGE_PHASES = listOf(
             ScanPhase.READING_METADATA, ScanPhase.HASHING, ScanPhase.PERCEPTUAL,
             ScanPhase.AI, ScanPhase.BLUR, ScanPhase.GROUPING,

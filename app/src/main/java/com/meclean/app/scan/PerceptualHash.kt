@@ -83,6 +83,10 @@ object PerceptualHash {
 
     private const val DCT_N = 8
 
+    /** Side of the grid used to compare text-like pictures in detail. */
+    const val DETAIL = 256
+    private const val BACKDROP = 128
+
     fun hamming(a: Long, b: Long): Int = java.lang.Long.bitCount(a xor b)
 
     /** dctCos[u][x] = cos((2x+1) u pi / 2N), N = 32. */
@@ -128,8 +132,7 @@ object PerceptualHash {
             work.recycle()
             bitmap = null
             for (i in 0 until n) {
-                val c = gray[i]
-                gray[i] = (((c shr 16) and 0xFF) * 77 + ((c shr 8) and 0xFF) * 150 + (c and 0xFF) * 29) shr 8
+                gray[i] = lumaOf(gray[i])
             }
             return fromGray(gray, w, h)
         } catch (e: OutOfMemoryError) {
@@ -140,6 +143,28 @@ object PerceptualHash {
             bitmap?.recycle()
         }
         return null
+    }
+
+    /**
+     * Luma of an ARGB pixel laid over mid grey. Transparent pixels come back as RGB 0, so without
+     * this every black-on-transparent PNG (signatures, icons, stickers) would be the same black image.
+     */
+    private fun lumaOf(c: Int): Int {
+        val y = (((c shr 16) and 0xFF) * 77 + ((c shr 8) and 0xFF) * 150 + (c and 0xFF) * 29) shr 8
+        val a = c ushr 24
+        return if (a == 255) y else (y * a + BACKDROP * (255 - a)) / 255
+    }
+
+    /** [DETAIL] x [DETAIL] luma grid for [DetailCompare], or null when the image cannot be decoded. */
+    fun detailGrid(resolver: ContentResolver, uri: Uri): ByteArray? {
+        val bmp = decodeSquare(resolver, uri, DETAIL) ?: return null
+        try {
+            val px = IntArray(DETAIL * DETAIL)
+            bmp.getPixels(px, 0, DETAIL, 0, 0, DETAIL, DETAIL)
+            return ByteArray(px.size) { lumaOf(px[it]).coerceIn(0, 255).toByte() }
+        } finally {
+            bmp.recycle()
+        }
     }
 
     /** Builds the signature from a [w]x[h] luma image (values 0..255, first w*h entries used). */
@@ -193,7 +218,12 @@ object PerceptualHash {
             val scaled = Bitmap.createScaledBitmap(d, size, size, true)
             if (scaled !== d) d.recycle()
             decoded = null
-            return scaled
+            if (!scaled.hasAlpha()) return scaled
+            decoded = scaled
+            val flat = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            flat.eraseColor(android.graphics.Color.rgb(BACKDROP, BACKDROP, BACKDROP))
+            android.graphics.Canvas(flat).drawBitmap(scaled, 0f, 0f, null)
+            return flat
         } catch (e: OutOfMemoryError) {
             // fall through
         } catch (e: Exception) {

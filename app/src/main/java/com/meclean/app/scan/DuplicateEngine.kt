@@ -524,11 +524,24 @@ class DuplicateEngine(
                     }
                 }
             }
-            reporter.tick(confirmed.incrementAndGet())
-        }
-        checkActive()
+                reporter.tick(confirmed.incrementAndGet())
+            }
+            checkActive()
 
-        val ea = IntList()
+            // -- second look at text-like pictures (slips, receipts, screenshots) at 256x256
+            val toCheck = IntList()
+            for (e in 0 until m) if (accepted[e]) toCheck.add(e)
+            val details = DetailLru(context.applicationContext.contentResolver)
+            val checked = AtomicInteger(0)
+            reporter.begin(ScanPhase.PERCEPTUAL, toCheck.size, 0, "Checking details")
+            parallelFor(toCheck.size, cpuWorkers, Dispatchers.Default) { t ->
+                val e = toCheck[t]
+                if (details.differentText(images[ca[e]], images[cb[e]], ck[e])) accepted[e] = false
+                reporter.tick(checked.incrementAndGet())
+            }
+            checkActive()
+
+            val ea = IntList()
         val eb = IntList()
         val es = FloatList()
         val pairDist = HashMap<Long, Int>()
@@ -729,7 +742,27 @@ class DuplicateEngine(
             }
         }
         if (ea.size == 0) return emptyList()
-        val clusters = clusterEdges(n, ea, eb, es)
+        // the embedding does not read text either: same second look as for the hash matches
+        val okEdge = BooleanArray(ea.size)
+        val details = DetailLru(resolver)
+        val checked = AtomicInteger(0)
+        reporter.begin(ScanPhase.AI, ea.size, 0, "Checking details")
+        parallelFor(ea.size, cpuWorkers, Dispatchers.Default) { t ->
+            okEdge[t] = !details.differentText(images[ea[t]], images[eb[t]], 0)
+            reporter.tick(checked.incrementAndGet())
+        }
+        checkActive()
+        val fa = IntList()
+        val fb = IntList()
+        val fs = FloatList()
+        for (t in 0 until ea.size) {
+            if (!okEdge[t]) continue
+            fa.add(ea[t])
+            fb.add(eb[t])
+            fs.add(es[t])
+        }
+        if (fa.size == 0) return emptyList()
+        val clusters = clusterEdges(n, fa, fb, fs)
         checkActive()
 
         val out = ArrayList<RawGroup>(clusters.size)
@@ -1070,6 +1103,28 @@ class DuplicateEngine(
         }
     }
 
+    /** Decodes and keeps the last [PerceptualHash.DETAIL] grids (64 KB each). Thread-safe. */
+    private class DetailLru(private val resolver: ContentResolver) {
+        private val map = object : LinkedHashMap<Long, ByteArray>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ByteArray>?): Boolean =
+                size > DETAIL_LRU_CAPACITY
+        }
+
+        private fun get(img: MediaImage): ByteArray? {
+            synchronized(map) { map[img.id]?.let { return it } }
+            val g = PerceptualHash.detailGrid(resolver, Uri.parse(img.uri)) ?: return null
+            synchronized(map) { map[img.id] = g }
+            return g
+        }
+
+        /** [k] = dihedral transform that turns [a] into [b]'s orientation. */
+        fun differentText(a: MediaImage, b: MediaImage, k: Int): Boolean {
+            val ga = get(a) ?: return false
+            val gb = get(b) ?: return false
+            return DetailCompare.differentText(PerceptualHash.transformGray(ga, PerceptualHash.DETAIL, k), gb)
+        }
+    }
+
     /** L2-normalised int8 vectors (one ByteArray per slot) + SimHash. */
     private class VectorStore(capacity: Int) {
         private val vecs = arrayOfNulls<ByteArray>(capacity)
@@ -1227,6 +1282,7 @@ class DuplicateEngine(
         private const val IO_WORKERS = 4
         private const val AI_DECODE_WORKERS = 3
         private const val GRAY_LRU_CAPACITY = 2048
+        private const val DETAIL_LRU_CAPACITY = 256
         private const val MAX_NEIGHBOURS = 256
         private const val PROGRESS_EVERY_ITEMS = 50
         private const val PROGRESS_INTERVAL_MS = 100L

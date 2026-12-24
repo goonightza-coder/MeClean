@@ -277,7 +277,7 @@ fun SettingsScreen(vm: MainViewModel, onTab: (String) -> Unit) {
                     onChange = { on -> vm.updateSettings { st -> st.copy(notifyWhenDone = on) } },
                 )
             }
-            ReminderSection(vm, s)
+
             DocumentsSection(vm, s)
             MemorySection(vm)
             Text(
@@ -336,9 +336,6 @@ private fun RuleChip(label: String, rule: String, current: List<String>, onToggl
     )
 }
 
-private val DAY_LABELS = listOf("อา", "จ", "อ", "พ", "พฤ", "ศ", "ส")
-private val DAY_NAMES = listOf("อาทิตย์", "จันทร์", "อังคาร", "พุธ", "พฤหัสบดี", "ศุกร์", "เสาร์")
-
 @Composable
 private fun SectionTitle(text: String) {
     val p = LocalPalette.current
@@ -350,119 +347,14 @@ private fun SmallAction(text: String, onClick: () -> Unit, enabled: Boolean = tr
     OutlineButton(text, onClick = onClick, enabled = enabled, modifier = Modifier.heightIn(min = 44.dp))
 }
 
-@Composable
-private fun StepButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
-    val p = LocalPalette.current
-    val shape = RoundedCornerShape(12.dp)
-    Box(
-        Modifier
-            .size(44.dp)
-            .clip(shape)
-            .background(p.card)
-            .border(BorderStroke(1.dp, p.cardBorder), shape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(label, color = if (enabled) p.accent else p.muted, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-    }
-}
-
-@Composable
-private fun ReminderSection(vm: MainViewModel, s: com.meclean.app.data.UiSettings) {
-    val p = LocalPalette.current
-    val ctx = LocalContext.current
-    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) {
-            vm.updateSettings { st -> st.copy(reminderEnabled = true) }
-        } else {
-            Toast.makeText(ctx, "ยังไม่ได้อนุญาตการแจ้งเตือน เปิดได้ที่ การตั้งค่าระบบ > แอป > MeClean", Toast.LENGTH_LONG).show()
-        }
-    }
-    SectionTitle("แจ้งเตือน")
-    GlassCard(Modifier.fillMaxWidth()) {
-        ToggleRow(
-            label = "เตือนประจำสัปดาห์",
-            sub = "ทุกวัน${DAY_NAMES[(s.reminderDay - 1).coerceIn(0, 6)]} ${String.format(Locale.US, "%02d:00", s.reminderHour)} · บอกจำนวนรูป/วิดีโอ/ไฟล์ซ้ำใหม่",
-            checked = s.reminderEnabled,
-            onChange = { on ->
-                if (!on) {
-                    vm.updateSettings { st -> st.copy(reminderEnabled = false) }
-                } else if (Build.VERSION.SDK_INT >= 33 &&
-                    ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                ) {
-                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                } else {
-                    vm.updateSettings { st -> st.copy(reminderEnabled = true) }
-                }
-            },
-        )
-        Spacer(Modifier.height(6.dp))
-        Text("วัน", color = p.muted, fontSize = 12.sp)
-        Spacer(Modifier.height(6.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            for (day in 1..7) {
-                val on = s.reminderDay == day
-                val shape = RoundedCornerShape(12.dp)
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .heightIn(min = 44.dp)
-                        .clip(shape)
-                        .background(if (on) p.accent else p.card)
-                        .border(BorderStroke(1.dp, p.cardBorder), shape)
-                        .clickable(role = Role.RadioButton) { vm.updateSettings { st -> st.copy(reminderDay = day) } },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        DAY_LABELS[day - 1],
-                        color = if (on) (if (p.dark) Color(0xFF052E1C) else Color.White) else p.accent,
-                        fontSize = 13.sp,
-                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                    )
-                }
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("เวลา", color = p.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                StepButton("−") { vm.updateSettings { st -> st.copy(reminderHour = (st.reminderHour + 23) % 24) } }
-                Text(String.format(Locale.US, "%02d:00", s.reminderHour), color = p.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                StepButton("+") { vm.updateSettings { st -> st.copy(reminderHour = (st.reminderHour + 1) % 24) } }
-            }
-        }
-    }
-}
-
 private val ALL_FILE_TYPES = listOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv")
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DocumentsSection(vm: MainViewModel, s: com.meclean.app.data.UiSettings) {
     val p = LocalPalette.current
-    val ctx = LocalContext.current
-    var filesOk by remember { mutableStateOf(Permissions.filesGranted(ctx)) }
-    OnResume { filesOk = Permissions.filesGranted(ctx) }
-    val legacyLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
-        filesOk = Permissions.filesGranted(ctx)
-    }
     SectionTitle("ไฟล์เอกสาร")
     GlassCard(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                Text("สิทธิ์เข้าถึงไฟล์ทั้งหมด", color = p.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                Text(
-                    if (filesOk) "เปิดแล้ว" else "ยังไม่ได้เปิด · จำเป็นสำหรับหมวด \"ไฟล์\"",
-                    color = p.muted, fontSize = 12.sp,
-                )
-            }
-            if (!filesOk) {
-                SmallAction("เปิดสิทธิ์", onClick = {
-                    if (!Permissions.openFilesSettings(ctx)) legacyLauncher.launch(Permissions.required())
-                })
-            }
-        }
-        Spacer(Modifier.height(8.dp))
         Text("ชนิดไฟล์", color = p.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
         Spacer(Modifier.height(8.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
