@@ -125,8 +125,7 @@ fun main(args: Array<String>) {
     fun sweep(tag: String, cfgs: List<Pair<String, Config>>) { println("########## $tag"); for ((c, x) in cfgs) show(c, quick.map { judge(tests[it]!!, sorter(x)) }) }
     fun sweepAsk(tag: String, cfgs: List<Pair<String, Config>>) { println("########## $tag"); for ((c, x) in cfgs) show(c, quick.map { answered(tests[it]!!, x, 2, 10) }) }
     val b = Config()
-    sweepAsk("meet, 2 x 10 answers", listOf(0f, 0.05f, 0.1f, 0.2f, 0.4f, 1f).map { "meet $it" to b.copy(meet = it) })
-    sweep("around the chosen numbers", listOf("chosen" to b, "join .36" to b.copy(join = .36f), "join .40" to b.copy(join = .40f), "join .42" to b.copy(join = .42f), "far .03" to b.copy(far = .03f), "far .09" to b.copy(far = .09f), "nothing common" to b.copy(common = 0f), "any time" to b.copy(window = 100000)))
+    sweep("around the chosen numbers", listOf("chosen" to b, "join .36" to b.copy(join = .36f), "join .40" to b.copy(join = .40f), "far 0" to b.copy(far = 0f), "far .06" to b.copy(far = .06f), "nothing common" to b.copy(common = 0f), "any time" to b.copy(window = 100000), "2000 days" to b.copy(window = 2000)))
     // wrong dates: a tenth of the photos came from somewhere else (saved from a chat, scanned)
     println("########## a tenth of the dates wrong"); val w = Random(3)
     for (n in quick) line(n, judge(tests[n]!!.map { a -> Album("", a.faces.map { if (w.nextInt(10) == 0) F(it.who, it.photo, if (w.nextBoolean()) 0 else 19000 + w.nextInt(1000), it.clear, it.emb) else it }) }, sorter(b)))

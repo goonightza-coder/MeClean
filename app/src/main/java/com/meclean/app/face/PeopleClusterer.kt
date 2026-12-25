@@ -34,7 +34,7 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         /** This part of each group (at least 3 faces) must meet the other one in time. */
         val meet: Float = 0.1f,
         /** Groups that do not must be this much more alike. */
-        val far: Float = 0.06f,
+        val far: Float = 0.03f,
         /** From here up to [join] the user is asked. */
         val ask: Float = 0.26f,
         /** How much of the common part is taken off (0..1). */
