@@ -37,7 +37,7 @@ fun measure(tag: String, s: Set0, pick: IntArray, cfg: PeopleClusterer.Config, c
         tag, cfg.join, r.joinUsed, 100.0 * tp / pp, 100.0 * tp / gp, 100 * bp / (pick.size - unsure), 100 * br / (pick.size - unsure), shown, real, mixed, unsure, r.questions.size, yes, ms))
 }
 
-fun main(args: Array<String>) {
+fun mainLfw(args: Array<String>) {
     for (n in listOf("one", "flip")) {
         val s = load(args[0] + "/$n.bin")
         val all = s.lab.indices.toList().toIntArray()

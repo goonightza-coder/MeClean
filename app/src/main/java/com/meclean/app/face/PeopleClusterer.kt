@@ -9,41 +9,56 @@ import kotlin.math.sqrt
  * against labelled photos: see tools/face.
  *
  * face -> cluster -> person. A cluster holds faces that look alike; a person may own several
- * clusters (as a child and as an adult) once the user says they are the same. What an earlier run or
- * the user decided is the starting point: clusters only grow or join, they are never taken apart.
+ * clusters (as a child and as an adult) once the user says they are the same. What the user decided
+ * is the starting point and is never taken apart; everything else is sorted afresh every time, so a
+ * group that mixed two people comes apart by itself when more photos show the difference.
  *
- * 1. Clear faces join by average linkage, best pair first. The average over all pairs of two groups
+ * 1. What everybody in this album has in common is taken off every face first. To the model all
+ *    small children (and all members of a family) look somewhat alike; without that common part one
+ *    bar fits an album of children as well as one of adults.
+ * 2. Clear faces join by average linkage, best pair first. The average over all pairs of two groups
  *    is used instead of the best single pair, so one lucky look-alike cannot chain two people.
- * 2. Two faces in one photo are two people. People that keep appearing together are never joined.
- * 3. The bar adapts to this album: faces inside one photo are known strangers, so how alike they
- *    look tells how alike different people of this family can be.
- * 4. Small, blurred or turned faces never start or join groups; they are only assigned to a person
+ * 3. Only photos from about the same time are compared, when there are any: a child is followed from
+ *    year to year instead of being compared with itself as an adult.
+ * 4. Two faces in one photo are two people. People that keep appearing together are never joined.
+ * 5. Two groups below the bar still join when each is by far the most similar one to the other.
+ * 6. Small, blurred or turned faces never start or join groups; they are only assigned to a person
  *    who clearly wins over the runner-up, otherwise they stay "unsure".
  *
- * The numbers in [Config] were chosen with tools/face/Measure.kt on LFW, results in tools/face/README.md.
+ * The numbers in [Config] were chosen with tools/face, results in tools/face/README.md.
  */
 class PeopleClusterer(private val cfg: Config = Config()) {
 
     data class Config(
         /** Average similarity needed to join two groups. */
-        val join: Float = 0.45f,
-        /** From here up to [join] the user is asked. */
-        val ask: Float = 0.34f,
-        /** The adaptive bar never rises more than this above [join]. */
-        val maxRaise: Float = 0.10f,
+        val join: Float = 0.40f,
+        /** From here up to [join] two groups join only as clear mutual favourites ... */
+        val favourite: Float = 0.30f,
+        /** ... that is, when every other group is at least this much less similar. */
+        val favouriteMargin: Float = 0.15f,
+        /** From here on the user is asked. */
+        val ask: Float = 0.26f,
+        /** How much of the common part is taken off (0..1). */
+        val common: Float = 0.5f,
+        /** Faces taken within this many days are compared with each other. */
+        val window: Int = 550,
         /** A weak face is assigned when it is at least this similar to the person ... */
-        val weakAssign: Float = 0.39f,
+        val weakAssign: Float = 0.30f,
         /** ... and the next person is at least this much less similar. */
-        val weakMargin: Float = 0.10f,
+        val weakMargin: Float = 0.08f,
         /** Neighbours looked at per face. */
         val neighbours: Int = 48,
-        /** Two groups may share this part of their photos (collages, mirrors) and still join. */
+        /** Two people may share this part of their photos (collages, mirrors) and still join. */
         val sharedPhotos: Float = 0.08f,
         val threads: Int = 4,
     )
 
-    /** One face. [cluster] = index into the input clusters or -1. */
-    class Face(val photo: Long, val emb: FloatArray, val clear: Boolean, val cluster: Int = -1)
+    /**
+     * One face. [cluster] = index into the input clusters when it must stay there, else -1.
+     * [before] = the input person it belonged to so far, only used to let people keep their identity.
+     * [day] = when the photo was taken, in days; 0 = unknown.
+     */
+    class Face(val photo: Long, val emb: FloatArray, val clear: Boolean, val cluster: Int = -1, val before: Int = -1, val day: Int = 0)
 
     /** [person] = index into the input persons. */
     class Cluster(val person: Int)
@@ -57,7 +72,7 @@ class PeopleClusterer(private val cfg: Config = Config()) {
     /**
      * [clusterOf] per face: output cluster or -1 (unsure). [personOf] per output cluster: output
      * person. [clusterSource] / [personSource]: the input index an output one continues, or -1 = new.
-     * [personMerged] maps every input person to its output person (-1 = has no faces any more).
+     * [personMerged] maps every input person to the output person with most of its faces (-1 = none).
      */
     class Result(
         val clusterOf: IntArray,
@@ -69,26 +84,75 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         val joinUsed: Float,
     )
 
-    /** Faces taken as one. [sum] is shared with the face while there is only one. */
+    /**
+     * Faces taken as one, kept apart by the time they were taken: [period] ascending, [sum] and [count]
+     * for each. A sum is shared with the face while there is only one.
+     */
     private class Group(val person: Int) {
-        var sum: FloatArray = NOTHING
-        var own = false
+        var period = NO_INTS
+        var sum = NO_SUMS
+        var count = NO_INTS
+        var own = BooleanArray(0)
         var n = 0
         var near = IntSet()
         var alive = true
 
-        fun add(v: FloatArray, count: Int) {
-            if (n == 0) {
-                sum = v
-                own = false
-            } else {
-                if (!own) sum = sum.copyOf()
-                own = true
-                for (i in sum.indices) sum[i] += v[i]
+        fun add(at: Int, v: FloatArray, c: Int) {
+            n += c
+            val i = period.binarySearch(at)
+            if (i >= 0) {
+                if (!own[i]) sum[i] = sum[i].copyOf()
+                own[i] = true
+                val s = sum[i]
+                for (d in s.indices) s[d] += v[d]
+                count[i] += c
+                return
             }
-            n += count
+            val k = -i - 1
+            period = IntArray(period.size + 1) { if (it < k) period[it] else if (it == k) at else period[it - 1] }
+            count = IntArray(count.size + 1) { if (it < k) count[it] else if (it == k) c else count[it - 1] }
+            sum = Array(sum.size + 1) { if (it < k) sum[it] else if (it == k) v else sum[it - 1] }
+            own = BooleanArray(own.size + 1) { if (it < k) own[it] else if (it == k) false else own[it - 1] }
+        }
+
+        fun add(o: Group) {
+            for (i in o.period.indices) add(o.period[i], o.sum[i], o.count[i])
+        }
+
+        fun clear() {
+            alive = false
+            n = 0
+            period = NO_INTS
+            sum = NO_SUMS
+            count = NO_INTS
+            near = IntSet()
         }
     }
+
+    /** Periods this far apart still count as the same time. */
+    private val reach = cfg.window / PERIOD
+
+    private fun periodOf(day: Int) = if (day <= 0) UNKNOWN else day / PERIOD
+
+    /**
+     * Average similarity of all pairs of faces taken at about the same time; when the two groups never
+     * meet in time, of the faces closest in time.
+     */
+    private fun score(a: Group, b: Group): Float {
+        if (a.period.size == 1 && b.period.size == 1) return dot(a.sum[0], b.sum[0]) / (a.count[0].toFloat() * b.count[0])
+        var least = Int.MAX_VALUE
+        for (x in a.period) for (y in b.period) least = min(least, apartBy(x, y))
+        val limit = max(least, reach)
+        var s = 0f
+        var pairs = 0f
+        for (i in a.period.indices) for (j in b.period.indices) if (apartBy(a.period[i], b.period[j]) <= limit) {
+            s += dot(a.sum[i], b.sum[j])
+            pairs += a.count[i].toFloat() * b.count[j]
+        }
+        return s / pairs
+    }
+
+    private fun apartBy(x: Int, y: Int) = if (x == UNKNOWN || y == UNKNOWN) 0 else kotlin.math.abs(x - y)
 
     fun run(
         faces: List<Face>,
@@ -99,6 +163,8 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         onProgress: (Float) -> Unit = {},
     ): Result {
         val clear = faces.indices.filter { faces[it].clear }.toIntArray()
+        val embs = withoutCommon(faces, clear, isCancelled)
+        onProgress(0.1f)
 
         // ---- starting groups: known clusters, then one per new clear face ----
         val groups = ArrayList<Group>()
@@ -116,7 +182,7 @@ class PeopleClusterer(private val cfg: Config = Config()) {
                 fixed.add(false)
             }
             groupOf[i] = g
-            if (f.clear) groups[g].add(f.emb, 1)
+            if (f.clear) groups[g].add(periodOf(f.day), embs[i], 1)
         }
         // a cluster without a clear face (the user put a blurred one there) stays as it is: n = 0
 
@@ -145,37 +211,38 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         fun mayBeOne(pa: Int, pb: Int): Boolean =
             pa == pb || (apart[pa]?.contains(pb) != true && !meetTooOften(photosOf[pa], photosOf[pb]))
 
-        // ---- neighbours ----
-        val bar = adaptiveJoin(faces, clear)
+        // ---- neighbours: every period of a group looks for itself ----
+        val bar = cfg.join
         val start = groups.indices.filter { groups[it].n > 0 }.toIntArray()
-        val near = neighbours(start.map { groups[it] }, min(cfg.ask, bar), isCancelled) { onProgress(it * 0.8f) }
-        for (x in start.indices) for (y in near[x]) {
-            groups[start[x]].near.add(start[y])
-            groups[start[y]].near.add(start[x])
+        val partOf = IntArray(start.sumOf { groups[it].period.size })
+        val partAt = IntArray(partOf.size)
+        var parts = 0
+        for (g in start) for (k in groups[g].period.indices) {
+            partOf[parts] = g
+            partAt[parts++] = k
+        }
+        val near = neighbours(parts, { groups[partOf[it]].sum[partAt[it]] }, { groups[partOf[it]].count[partAt[it]] }, min(cfg.ask, bar), isCancelled) {
+            onProgress(0.1f + it * 0.7f)
+        }
+        for (x in 0 until parts) for (y in near[x]) if (partOf[x] != partOf[y]) {
+            groups[partOf[x]].near.add(partOf[y])
+            groups[partOf[y]].near.add(partOf[x])
         }
 
         // ---- join, best pair first ----
         val queue = PairHeap()
-        fun score(a: Group, b: Group): Float = dot(a.sum, b.sum) / (a.n.toFloat() * b.n)
         fun offer(a: Int, b: Int) {
             val s = score(groups[a], groups[b])
             if (s >= bar) queue.add(s, min(a, b), max(a, b))
         }
         for (a in start) groups[a].near.forEach { b -> if (a < b) offer(a, b) }
         val into = IntArray(groups.size) { it }
-        var steps = 0
-        while (queue.size > 0) {
-            if (steps++ and 1023 == 0 && isCancelled()) break
-            val was = queue.topScore()
-            var keep = queue.topA()
-            var drop = queue.topB()
-            queue.removeTop()
-            if (!groups[keep].alive || !groups[drop].alive) continue
-            // one of the two has grown since: the pair was offered again with its new score
-            if (score(groups[keep], groups[drop]) != was) continue
-            val pa = personRoot(groups[keep].person)
-            val pb = personRoot(groups[drop].person)
-            if (!mayBeOne(pa, pb) || (pa != pb && fixed[pa] && fixed[pb])) continue
+        /** Makes one group of two; returns the one that stays. */
+        fun join(x: Int, y: Int): Int {
+            var keep = x
+            var drop = y
+            val pa = personRoot(groups[x].person)
+            val pb = personRoot(groups[y].person)
             // keep the older (input) cluster, then the bigger one
             val keepKnown = keep < clusters.size
             val dropKnown = drop < clusters.size
@@ -200,7 +267,7 @@ class PeopleClusterer(private val cfg: Config = Config()) {
             }
             val ga = groups[keep]
             val gb = groups[drop]
-            ga.add(gb.sum, gb.n)
+            ga.add(gb)
             gb.alive = false
             into[drop] = keep
             gb.near.forEach { o ->
@@ -211,9 +278,66 @@ class PeopleClusterer(private val cfg: Config = Config()) {
                 }
             }
             ga.near.remove(drop)
-            gb.near = IntSet()
-            gb.sum = NOTHING
-            ga.near.forEach { o -> offer(keep, o) }
+            gb.clear()
+            return keep
+        }
+        fun allowed(x: Int, y: Int): Boolean {
+            val pa = personRoot(groups[x].person)
+            val pb = personRoot(groups[y].person)
+            return mayBeOne(pa, pb) && !(pa != pb && fixed[pa] && fixed[pb])
+        }
+        fun joinQueued() {
+            var steps = 0
+            while (queue.size > 0) {
+                if (steps++ and 1023 == 0 && isCancelled()) break
+                val was = queue.topScore()
+                val x = queue.topA()
+                val y = queue.topB()
+                queue.removeTop()
+                if (!groups[x].alive || !groups[y].alive) continue
+                // one of the two has grown since: the pair was offered again with its new score
+                if (score(groups[x], groups[y]) != was || !allowed(x, y)) continue
+                val keep = join(x, y)
+                groups[keep].near.forEach { o -> offer(keep, o) }
+            }
+        }
+        joinQueued()
+
+        // ---- below the bar: clear mutual favourites ----
+        if (cfg.favourite < bar) {
+            var round = 0
+            while (round++ < 20 && !isCancelled()) {
+                // the favourite of every group, and how much less similar the next person is
+                val best = IntArray(groups.size) { -1 }
+                for (a in start) {
+                    val ga = groups[a]
+                    if (!ga.alive) continue
+                    var top = -1
+                    var topS = -1f
+                    var nextS = 0f
+                    ga.near.forEach { b ->
+                        val s = score(ga, groups[b])
+                        if (s > topS) {
+                            nextS = max(nextS, topS)
+                            topS = s
+                            top = b
+                        } else if (s > nextS) {
+                            nextS = s
+                        }
+                    }
+                    if (top >= 0 && topS >= cfg.favourite && topS - nextS >= cfg.favouriteMargin) best[a] = top
+                }
+                var joined = false
+                for (a in start) {
+                    val b = best[a]
+                    if (b < 0 || b < a || best[b] != a || !groups[a].alive || !groups[b].alive || !allowed(a, b)) continue
+                    val keep = join(a, b)
+                    groups[keep].near.forEach { o -> offer(keep, o) }
+                    joined = true
+                }
+                if (!joined) break
+                joinQueued()
+            }
         }
         onProgress(0.9f)
         fun groupRoot(g: Int): Int {
@@ -225,7 +349,7 @@ class PeopleClusterer(private val cfg: Config = Config()) {
 
         // ---- weak faces: only a clear winner ----
         val big = groups.indices.filter { groups[it].alive && groups[it].n > 1 }
-        val weakBar = cfg.weakAssign + (bar - cfg.join)
+        val alone = Group(-1)
         for (i in faces.indices) {
             if (groupOf[i] >= 0) continue
             if (i and 255 == 0 && isCancelled()) break
@@ -233,9 +357,11 @@ class PeopleClusterer(private val cfg: Config = Config()) {
             var best = -1
             var bestS = -1f
             var secondS = -1f
+            alone.clear()
+            alone.add(periodOf(f.day), embs[i], 1)
             for (g in big) {
                 val gr = groups[g]
-                val s = dot(gr.sum, f.emb) / gr.n
+                val s = score(gr, alone)
                 val samePerson = best >= 0 && personRoot(gr.person) == personRoot(groups[best].person)
                 if (s > bestS) {
                     if (!samePerson) secondS = bestS
@@ -245,7 +371,7 @@ class PeopleClusterer(private val cfg: Config = Config()) {
                     secondS = s
                 }
             }
-            if (best < 0 || bestS < weakBar || bestS - secondS < cfg.weakMargin) continue
+            if (best < 0 || bestS < cfg.weakAssign || bestS - secondS < cfg.weakMargin) continue
             val photos = photosOf[personRoot(groups[best].person)]
             if (photos == null || !photos.add(f.photo)) continue // already in this photo with another face
             groupOf[i] = best
@@ -270,11 +396,11 @@ class PeopleClusterer(private val cfg: Config = Config()) {
             }
         }
 
-        // ---- compact output ----
+        // ---- output: people keep their identity when most of their faces stay together ----
         val outCluster = HashMap<Int, Int>()
         val outPerson = HashMap<Int, Int>()
         val clusterSource = ArrayList<Int>()
-        val personSource = ArrayList<Int>()
+        val roots = ArrayList<Int>()
         val personOf = ArrayList<Int>()
         val clusterOf = IntArray(faces.size) { -1 }
         for (i in faces.indices) {
@@ -283,22 +409,45 @@ class PeopleClusterer(private val cfg: Config = Config()) {
             clusterOf[i] = outCluster.getOrPut(g) {
                 val pr = personRoot(groups[g].person)
                 personOf.add(outPerson.getOrPut(pr) {
-                    personSource.add(if (pr < persons.size) pr else -1)
-                    personSource.size - 1
+                    roots.add(pr)
+                    roots.size - 1
                 })
                 clusterSource.add(if (g < clusters.size) g else -1)
                 clusterSource.size - 1
+            }
+        }
+        val personSource = IntArray(roots.size) { if (roots[it] < persons.size) roots[it] else -1 }
+        val personMerged = IntArray(persons.size) { outPerson[personRoot(it)] ?: -1 }
+        val taken = BooleanArray(persons.size)
+        for (p in personSource) if (p >= 0) taken[p] = true
+        val overlap = HashMap<Long, Int>()
+        for (i in faces.indices) {
+            val p = faces[i].before
+            if (p < 0 || clusterOf[i] < 0 || personMerged[p] >= 0) continue
+            overlap.merge(p.toLong() shl 32 or personOf[clusterOf[i]].toLong(), 1, Int::plus)
+        }
+        // biggest overlap first; someone with a number on the screen before someone without
+        for (e in overlap.entries.sortedWith(compareByDescending<Map.Entry<Long, Int>> { persons[(it.key ushr 32).toInt()].shown }.thenByDescending { it.value }.thenBy { it.key })) {
+            val p = (e.key ushr 32).toInt()
+            val o = e.key.toInt()
+            if (personMerged[p] < 0) personMerged[p] = o
+            if (personSource[o] < 0 && !taken[p] && personMerged[p] == o) {
+                personSource[o] = p
+                taken[p] = true
             }
         }
         val questions = bestPair.entries.mapNotNull { (k, s) ->
             val a = outPerson[(k ushr 32).toInt()] ?: return@mapNotNull null
             val b = outPerson[k.toInt()] ?: return@mapNotNull null
             Question(a, b, s)
-        }.sortedByDescending { it.score }
+        }.sortedByDescending { q -> // the answer that settles most photos, weighed by how likely "yes" is
+            val gain = min(photosOf[roots[q.personA]]?.size ?: 0, photosOf[roots[q.personB]]?.size ?: 0)
+            (q.score - cfg.ask + 0.02f) * kotlin.math.sqrt(gain.toFloat())
+        }
         onProgress(1f)
         return Result(
-            clusterOf, personOf.toIntArray(), clusterSource.toIntArray(), personSource.toIntArray(),
-            IntArray(persons.size) { outPerson[personRoot(it)] ?: -1 }, questions, bar,
+            clusterOf, personOf.toIntArray(), clusterSource.toIntArray(), personSource,
+            personMerged, questions, bar,
         )
     }
 
@@ -314,40 +463,48 @@ class PeopleClusterer(private val cfg: Config = Config()) {
     }
 
     /**
-     * Faces of one photo are different people. When the look-alikes among them come close to
-     * [Config.join] (family), the bar goes up. Median + 4 robust deviations, so a few collages
-     * (the same face twice in one photo) do not count.
+     * The faces without what everybody in this album has in common (see 1. above). To let nobody count
+     * more because of many photos, very similar faces are joined first and every group has one vote.
      */
-    private fun adaptiveJoin(faces: List<Face>, clear: IntArray): Float {
-        val byPhoto = HashMap<Long, ArrayList<Int>>()
-        for (i in clear) byPhoto.getOrPut(faces[i].photo) { ArrayList() }.add(i)
-        val sims = ArrayList<Float>()
-        for (l in byPhoto.values) {
-            if (l.size !in 2..12) continue
-            for (x in l.indices) for (y in 0 until x) sims.add(dot(faces[l[x]].emb, faces[l[y]].emb))
-            if (sims.size > 200_000) break
+    private fun withoutCommon(faces: List<Face>, clear: IntArray, isCancelled: () -> Boolean): Array<FloatArray> {
+        val same = Array(faces.size) { faces[it].emb }
+        if (cfg.common == 0f || clear.size < 2) return same
+        val step = (clear.size + SAMPLE - 1) / SAMPLE // a sample is enough for an average
+        val some = clear.indices.filter { it % step == 0 }.map { Face(faces[clear[it]].photo, faces[clear[it]].emb, true) }
+        val strict = PeopleClusterer(cfg.copy(join = STRICT, favourite = STRICT, ask = STRICT, common = 0f, window = 0))
+            .run(some, emptyList(), emptyList(), emptyList(), isCancelled)
+        val dim = some[0].emb.size
+        val groups = strict.clusterSource.size
+        val sums = Array(groups) { FloatArray(dim) }
+        for (i in some.indices) for (d in 0 until dim) sums[strict.clusterOf[i]][d] += some[i].emb[d]
+        val middle = FloatArray(dim)
+        for (s in sums) if (normalize(s)) for (d in 0 until dim) middle[d] += s[d]
+        // an album of a few people has no "everybody" yet: taking their middle off would take them off
+        val part = cfg.common / (groups + FEW)
+        for (d in 0 until dim) middle[d] *= part
+        for (i in faces.indices) {
+            val v = FloatArray(dim) { same[i][it] - middle[it] }
+            if (normalize(v)) same[i] = v
         }
-        if (sims.size < 60) return cfg.join
-        sims.sort()
-        val med = sims[sims.size / 2]
-        val dev = sims.map { kotlin.math.abs(it - med) }.sorted()[sims.size / 2] * 1.4826f
-        return (med + 4f * dev).coerceIn(cfg.join, cfg.join + cfg.maxRaise)
+        return same
     }
 
     /**
-     * For every group the positions of its most similar groups above [floor]. The product of two mean
-     * vectors is the average similarity over all pairs, so known clusters count as one item and a
-     * later run only costs as much as there are clusters and new faces.
+     * For each of [n] items the positions of its most similar items above [floor]. The product of two
+     * mean vectors is the average similarity over all pairs, so a known cluster counts as one item.
      */
     private fun neighbours(
-        groups: List<Group>, floor: Float, isCancelled: () -> Boolean, onProgress: (Float) -> Unit,
+        n: Int, sum: (Int) -> FloatArray, count: (Int) -> Int, floor: Float, isCancelled: () -> Boolean, onProgress: (Float) -> Unit,
     ): Array<IntArray> {
-        val n = groups.size
-        val out = Array(n) { IntArray(0) }
+        val out = Array(n) { NO_INTS }
         if (n < 2) return out
-        val dim = groups[0].sum.size
+        val dim = sum(0).size
         val all = FloatArray(n * dim)
-        for (i in 0 until n) for (d in 0 until dim) all[i * dim + d] = groups[i].sum[d] / groups[i].n
+        for (i in 0 until n) {
+            val v = sum(i)
+            val c = count(i)
+            for (d in 0 until dim) all[i * dim + d] = v[d] / c
+        }
         val next = java.util.concurrent.atomic.AtomicInteger(0)
         val done = java.util.concurrent.atomic.AtomicInteger(0)
         var failure: Throwable? = null
@@ -403,7 +560,17 @@ class PeopleClusterer(private val cfg: Config = Config()) {
             return s
         }
 
-        private val NOTHING = FloatArray(0)
+        private val NO_INTS = IntArray(0)
+        private val NO_SUMS = emptyArray<FloatArray>()
+
+        /** Days per period of a [Group]. */
+        private const val PERIOD = 180
+        private const val UNKNOWN = -1
+
+        /** Faces this similar are the same person in any album. */
+        private const val STRICT = 0.60f
+        private const val SAMPLE = 6000
+        private const val FEW = 20
 
         /** Scales [v] to length 1 in place; false when it has no direction. */
         fun normalize(v: FloatArray): Boolean {
