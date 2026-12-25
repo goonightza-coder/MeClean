@@ -21,8 +21,7 @@ import kotlin.math.sqrt
  * 3. Only photos from about the same time are compared, when there are any: a child is followed from
  *    year to year instead of being compared with itself as an adult.
  * 4. Two faces in one photo are two people. People that keep appearing together are never joined.
- * 5. Two groups below the bar still join when each is by far the most similar one to the other.
- * 6. Small, blurred or turned faces never start or join groups; they are only assigned to a person
+ * 5. Small, blurred or turned faces never start or join groups; they are only assigned to a person
  *    who clearly wins over the runner-up, otherwise they stay "unsure".
  *
  * The numbers in [Config] were chosen with tools/face, results in tools/face/README.md.
@@ -32,20 +31,18 @@ class PeopleClusterer(private val cfg: Config = Config()) {
     data class Config(
         /** Average similarity needed to join two groups. */
         val join: Float = 0.40f,
-        /** From here up to [join] two groups join only as clear mutual favourites ... */
-        val favourite: Float = 0.30f,
-        /** ... that is, when every other group is at least this much less similar. */
-        val favouriteMargin: Float = 0.15f,
-        /** From here on the user is asked. */
+        /** From here up to [join] the user is asked. */
         val ask: Float = 0.26f,
+        /** Weight of "nobody else is as alike" when choosing the best questions. */
+        val askMargin: Float = 1f,
         /** How much of the common part is taken off (0..1). */
-        val common: Float = 0.5f,
+        val common: Float = 0.7f,
         /** Faces taken within this many days are compared with each other. */
         val window: Int = 550,
         /** A weak face is assigned when it is at least this similar to the person ... */
-        val weakAssign: Float = 0.30f,
+        val weakAssign: Float = 0.33f,
         /** ... and the next person is at least this much less similar. */
-        val weakMargin: Float = 0.08f,
+        val weakMargin: Float = 0.06f,
         /** Neighbours looked at per face. */
         val neighbours: Int = 48,
         /** Two people may share this part of their photos (collages, mirrors) and still join. */
@@ -303,42 +300,6 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         }
         joinQueued()
 
-        // ---- below the bar: clear mutual favourites ----
-        if (cfg.favourite < bar) {
-            var round = 0
-            while (round++ < 20 && !isCancelled()) {
-                // the favourite of every group, and how much less similar the next person is
-                val best = IntArray(groups.size) { -1 }
-                for (a in start) {
-                    val ga = groups[a]
-                    if (!ga.alive) continue
-                    var top = -1
-                    var topS = -1f
-                    var nextS = 0f
-                    ga.near.forEach { b ->
-                        val s = score(ga, groups[b])
-                        if (s > topS) {
-                            nextS = max(nextS, topS)
-                            topS = s
-                            top = b
-                        } else if (s > nextS) {
-                            nextS = s
-                        }
-                    }
-                    if (top >= 0 && topS >= cfg.favourite && topS - nextS >= cfg.favouriteMargin) best[a] = top
-                }
-                var joined = false
-                for (a in start) {
-                    val b = best[a]
-                    if (b < 0 || b < a || best[b] != a || !groups[a].alive || !groups[b].alive || !allowed(a, b)) continue
-                    val keep = join(a, b)
-                    groups[keep].near.forEach { o -> offer(keep, o) }
-                    joined = true
-                }
-                if (!joined) break
-                joinQueued()
-            }
-        }
         onProgress(0.9f)
         fun groupRoot(g: Int): Int {
             var x = g
@@ -379,22 +340,38 @@ class PeopleClusterer(private val cfg: Config = Config()) {
 
         // ---- questions: alike, but not enough to be sure ----
         val bestPair = HashMap<Long, Float>()
+        val pairsOf = HashMap<Int, ArrayList<Pair<Int, Float>>>() // person -> the others, with their score
         for (a in groups.indices) {
             val ga = groups[a]
             if (!ga.alive) continue
+            val pa = personRoot(ga.person)
             ga.near.forEach { b ->
-                val gb = groups[b]
-                val pa = personRoot(ga.person)
-                val pb = personRoot(gb.person)
-                val na = photosOf[pa]?.size ?: 0
-                val nb = photosOf[pb]?.size ?: 0
-                if (b > a && gb.alive && pa != pb && max(na, nb) >= 3 && min(na, nb) >= 2) {
-                    val s = score(ga, gb)
+                val pb = personRoot(groups[b].person)
+                if (b > a && pa != pb) {
+                    val s = score(ga, groups[b])
                     val key = min(pa, pb).toLong() shl 32 or max(pa, pb).toLong()
-                    if (s >= cfg.ask && s > (bestPair[key] ?: -1f) && mayBeOne(pa, pb)) bestPair[key] = s
+                    if (s >= cfg.ask / 2 && s > (bestPair[key] ?: -1f)) bestPair[key] = s
                 }
             }
         }
+        for ((k, s) in bestPair) {
+            pairsOf.getOrPut((k ushr 32).toInt()) { ArrayList() }.add(k.toInt() to s)
+            pairsOf.getOrPut(k.toInt()) { ArrayList() }.add((k ushr 32).toInt() to s)
+        }
+        fun others(p: Int, but: Int) = pairsOf[p]?.maxOfOrNull { if (it.first == but) 0f else it.second } ?: 0f
+        class Asked(val a: Int, val b: Int, val s: Float, val worth: Float)
+        val asked = ArrayList<Asked>()
+        for ((k, s) in bestPair) {
+            val a = (k ushr 32).toInt()
+            val b = k.toInt()
+            val na = photosOf[a]?.size ?: 0
+            val nb = photosOf[b]?.size ?: 0
+            if (s < cfg.ask || max(na, nb) < 3 || min(na, nb) < 2 || !mayBeOne(a, b)) continue
+            // likely "yes" first (alike, and nobody else is), then what settles more photos
+            val likely = s + cfg.askMargin * (s - max(others(a, b), others(b, a)))
+            asked.add(Asked(a, b, s, likely + 0.02f * kotlin.math.ln(min(na, nb).toFloat())))
+        }
+        asked.sortByDescending { it.worth }
 
         // ---- output: people keep their identity when most of their faces stay together ----
         val outCluster = HashMap<Int, Int>()
@@ -436,13 +413,8 @@ class PeopleClusterer(private val cfg: Config = Config()) {
                 taken[p] = true
             }
         }
-        val questions = bestPair.entries.mapNotNull { (k, s) ->
-            val a = outPerson[(k ushr 32).toInt()] ?: return@mapNotNull null
-            val b = outPerson[k.toInt()] ?: return@mapNotNull null
-            Question(a, b, s)
-        }.sortedByDescending { q -> // the answer that settles most photos, weighed by how likely "yes" is
-            val gain = min(photosOf[roots[q.personA]]?.size ?: 0, photosOf[roots[q.personB]]?.size ?: 0)
-            (q.score - cfg.ask + 0.02f) * kotlin.math.sqrt(gain.toFloat())
+        val questions = asked.mapNotNull { q ->
+            Question(outPerson[q.a] ?: return@mapNotNull null, outPerson[q.b] ?: return@mapNotNull null, q.s)
         }
         onProgress(1f)
         return Result(
@@ -471,7 +443,7 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         if (cfg.common == 0f || clear.size < 2) return same
         val step = (clear.size + SAMPLE - 1) / SAMPLE // a sample is enough for an average
         val some = clear.indices.filter { it % step == 0 }.map { Face(faces[clear[it]].photo, faces[clear[it]].emb, true) }
-        val strict = PeopleClusterer(cfg.copy(join = STRICT, favourite = STRICT, ask = STRICT, common = 0f, window = 0))
+        val strict = PeopleClusterer(cfg.copy(join = STRICT, ask = STRICT, common = 0f, window = 0))
             .run(some, emptyList(), emptyList(), emptyList(), isCancelled)
         val dim = some[0].emb.size
         val groups = strict.clusterSource.size
