@@ -293,11 +293,12 @@ class PeopleRepository(private val app: MeCleanApp) {
     private suspend fun group(show: Boolean = true, stop: () -> Boolean = { false }) {
         if (show) _progress.update { it.copy(phase = PeoplePhase.GROUPING) }
         var turn = 0
-        val days = HashMap<Long, Int>()
-        for (i in MediaStoreReader.queryImages(app, emptySet())) days[i.id] = (i.dateTakenMs / 86_400_000L).toInt()
+        val taken = MediaStoreReader.queryImages(app, emptySet()).associate { it.id to (it.dateTakenMs / 86_400_000L).toInt() }
+        val seesAll = Permissions.mediaGranted(app) && taken.isNotEmpty()
         while (true) {
             val s = lock.withLock {
                 val embs = db.embeddings()
+                val days = db.changedDays().apply { for ((id, d) in taken) if (d > 0) put(id, d) }
                 Snapshot(edits, db.faces().filter { it.id in embs }, embs, db.clusters().entries.toList(), db.persons(), db.apart(), days)
             }
             // everything the user has not judged is sorted from scratch; in a very big album once a week
@@ -311,7 +312,7 @@ class PeopleRepository(private val app: MeCleanApp) {
                     save(s, r)
                     edits++
                     unsorted = false
-                    if (full) prefs.edit().putInt("sorter", SORTER).putLong("fullSort", now).apply()
+                    if (full && seesAll) prefs.edit().putInt("sorter", SORTER).putLong("fullSort", now).apply()
                     crops.keepOnly(s.faces.mapTo(HashSet()) { it.id })
                     true
                 }
@@ -328,7 +329,8 @@ class PeopleRepository(private val app: MeCleanApp) {
         val personOf = s.clusters.associate { it.key to it.value }
         // someone the user named never dissolves, even when the faces he saw then were deleted
         val withHeld = s.faces.mapNotNullTo(HashSet()) { f -> if (f.held) personOf[f.cluster] else null }
-        val whole = s.persons.filter { (it.fixed || it.name != null) && it.id !in withHeld }.mapTo(HashSet()) { it.id }
+        val judged = s.apart.flatMapTo(HashSet()) { listOf(it.first, it.second) }
+        val whole = s.persons.filter { (it.fixed || it.name != null || it.id in judged) && it.id !in withHeld }.mapTo(HashSet()) { it.id }
         return PeopleClusterer(PeopleClusterer.Config(threads = min(4, Runtime.getRuntime().availableProcessors()))).run(
             s.faces.map { f ->
                 val person = personOf[f.cluster]
@@ -350,7 +352,7 @@ class PeopleRepository(private val app: MeCleanApp) {
         // people that were joined: names never clash (two named people are not joined)
         for (i in s.persons.indices) {
             val to = r.personMerged[i]
-            if (to >= 0 && personId[to] != s.persons[i].id && !s.persons[i].fixed) db.mergePersons(d, s.persons[i].id, personId[to])
+            if (to >= 0 && personId[to] != s.persons[i].id && !s.persons[i].fixed) db.mergePersons(d, s.persons[i].id, personId[to], keepNumber = true)
         }
         val clusterId = LongArray(r.clusterSource.size) { i ->
             r.clusterSource[i].let { if (it >= 0) s.clusters[it].key else db.newCluster(d, personId[r.personOf[i]]) }
@@ -417,6 +419,9 @@ class PeopleRepository(private val app: MeCleanApp) {
 
     private val reloadLock = Mutex()
 
+    /** Person -> faces, as last put on the screen. */
+    @Volatile private var shownFaces: Map<Long, List<Long>> = emptyMap()
+
     private suspend fun reload() = reloadLock.withLock {
         withContext(Dispatchers.IO) {
             if (!_enabled.value) {
@@ -439,6 +444,7 @@ class PeopleRepository(private val app: MeCleanApp) {
             }
             val byPerson = HashMap<Long, ArrayList<FaceRow>>()
             for (f in faces) byPerson.getOrPut(personOf[f.cluster] ?: 0L) { ArrayList() }.add(f)
+            shownFaces = byPerson.mapValues { (_, f) -> f.map { it.id } }
             val people = ArrayList<Person>()
             for ((id, fs) in byPerson) {
                 val p = rows[id] ?: continue
@@ -552,6 +558,8 @@ class PeopleRepository(private val app: MeCleanApp) {
         val clean = name.trim().take(40)
         change { d ->
             val who = db.resolve(d, person)
+            // joined to someone with a name while the user was typing: that name is not overwritten
+            if (who != person && db.persons().any { it.id == who && it.name != null }) return@change
             d.execSQL("UPDATE person SET name=?, fixed=1 WHERE id=?", arrayOf<Any?>(clean.ifEmpty { null }, who))
             db.hold(d, who)
         }
@@ -573,7 +581,11 @@ class PeopleRepository(private val app: MeCleanApp) {
             val names = db.persons().associateBy { it.id }
             val keep = names[db.resolve(d, into)] ?: return@change
             val gone = names[db.resolve(d, from)] ?: return@change
-            if (keep.id == gone.id) return@change
+            if (keep.id == gone.id) { // the sorting came to the same answer a moment earlier
+                d.execSQL("UPDATE person SET fixed=1 WHERE id=${keep.id}")
+                db.hold(d, keep.id)
+                return@change
+            }
             db.mergePersons(d, gone.id, keep.id)
             d.execSQL("UPDATE person SET name=?, fixed=1 WHERE id=?", arrayOf<Any?>(keep.name ?: gone.name, keep.id))
             db.hold(d, keep.id)
@@ -584,7 +596,15 @@ class PeopleRepository(private val app: MeCleanApp) {
         val last = answer(a, b)
         change(sortAgain = last, undo = { answered.remove(pair(a, b)) }) { d ->
             val x = db.resolve(d, a)
-            val y = db.resolve(d, b)
+            var y = db.resolve(d, b)
+            if (x == y) { // joined by the sorting a moment earlier: take out the faces the user saw
+                val now = db.clusters()
+                val faces = shownFaces[b].orEmpty().toHashSet()
+                val out = db.faces().filter { it.id in faces && now[it.cluster] == x }.map { it.id }
+                if (out.isEmpty()) return@change
+                y = db.newPerson(d, false)
+                db.setCluster(d, out, db.newCluster(d, y))
+            }
             db.setApart(d, x, y)
             db.hold(d, x)
             db.hold(d, y)

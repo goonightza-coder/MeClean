@@ -125,7 +125,11 @@ fun main(args: Array<String>) {
     fun sweep(tag: String, cfgs: List<Pair<String, Config>>) { println("########## $tag"); for ((c, x) in cfgs) show(c, quick.map { judge(tests[it]!!, sorter(x)) }) }
     fun sweepAsk(tag: String, cfgs: List<Pair<String, Config>>) { println("########## $tag"); for ((c, x) in cfgs) show(c, quick.map { answered(tests[it]!!, x, 2, 10) }) }
     val b = Config()
-    sweep("around the chosen numbers", listOf("join .36" to b.copy(join = .36f), "join .40" to b.copy(join = .40f), "far .03" to b.copy(far = .03f), "far .09" to b.copy(far = .09f), "nothing common" to b.copy(common = 0f), "any time" to b.copy(window = 100000)))
+    sweepAsk("meet, 2 x 10 answers", listOf(0f, 0.05f, 0.1f, 0.2f, 0.4f, 1f).map { "meet $it" to b.copy(meet = it) })
+    sweep("around the chosen numbers", listOf("chosen" to b, "join .36" to b.copy(join = .36f), "join .40" to b.copy(join = .40f), "join .42" to b.copy(join = .42f), "far .03" to b.copy(far = .03f), "far .09" to b.copy(far = .09f), "nothing common" to b.copy(common = 0f), "any time" to b.copy(window = 100000)))
+    // wrong dates: a tenth of the photos came from somewhere else (saved from a chat, scanned)
+    println("########## a tenth of the dates wrong"); val w = Random(3)
+    for (n in quick) line(n, judge(tests[n]!!.map { a -> Album("", a.faces.map { if (w.nextInt(10) == 0) F(it.who, it.photo, if (w.nextBoolean()) 0 else 19000 + w.nextInt(1000), it.clear, it.emb) else it }) }, sorter(b)))
     println("########## time of a big album")
     for (n in listOf(5000, 20000, 40000)) { val r = java.util.Random(1); fun u() = FloatArray(128) { r.nextGaussian().toFloat() }.also { PeopleClusterer.normalize(it) }
         val c = List(300) { u() }; val f = List(n) { val k = if (r.nextInt(4) == 0) u() else c[r.nextInt(300)]; F(0, (it / 2).toLong(), 12000 + r.nextInt(3600), true, FloatArray(128) { d -> k[d] + r.nextGaussian().toFloat() * 0.07f }.also { PeopleClusterer.normalize(it) }) }

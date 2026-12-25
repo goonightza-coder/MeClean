@@ -216,6 +216,15 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
         db.execSQL("DELETE FROM photo WHERE gone>0 AND gone<${now - KEEP_MS}")
     }
 
+    /** Photo -> the day its file was last changed: stands in for the day it was taken. */
+    fun changedDays(): HashMap<Long, Int> {
+        val out = HashMap<Long, Int>()
+        readableDatabase.rawQuery("SELECT id, modified FROM photo", null).use { c ->
+            while (c.moveToNext()) out[c.getLong(0)] = (c.getLong(1) / 86_400L).toInt()
+        }
+        return out
+    }
+
     /** The person [id] is part of now. */
     fun resolve(db: SQLiteDatabase, id: Long): Long =
         db.rawQuery("SELECT new FROM moved WHERE old=$id", null).use { if (it.moveToFirst()) it.getLong(0) else id }
@@ -241,7 +250,7 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
     }
 
     /** Person [from] becomes [into]: groups, "not the same" answers and open questions move along. */
-    fun mergePersons(db: SQLiteDatabase, from: Long, into: Long) {
+    fun mergePersons(db: SQLiteDatabase, from: Long, into: Long, keepNumber: Boolean = false) {
         if (from == into) return
         db.execSQL("UPDATE cluster SET person=$into WHERE person=$from")
         val others = ArrayList<Long>()
@@ -256,9 +265,10 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
         }
         db.execSQL("DELETE FROM question WHERE a=$from OR b=$from")
         for ((o, s) in asked) if (o != into) putQuestion(db, into, o, s)
-        // the number people know stays: the lower one of the two
+        // the number people know stays: [into]'s own with [keepNumber], else the lower one of the two
         db.execSQL(
-            "UPDATE person SET number=(SELECT IFNULL(MIN(number), 0) FROM person WHERE id IN ($from, $into) AND number>0) WHERE id=$into"
+            "UPDATE person SET number=(SELECT IFNULL(MIN(number), 0) FROM person WHERE id IN ($from, $into) AND number>0) WHERE id=$into" +
+                if (keepNumber) " AND number=0" else ""
         )
         db.execSQL("DELETE FROM person WHERE id=$from")
         db.execSQL("UPDATE moved SET new=$into WHERE new=$from")

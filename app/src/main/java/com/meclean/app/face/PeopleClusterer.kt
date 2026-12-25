@@ -31,7 +31,9 @@ class PeopleClusterer(private val cfg: Config = Config()) {
     data class Config(
         /** Average similarity needed to join two groups. */
         val join: Float = 0.38f,
-        /** Two groups that never meet in time must be this much more alike. */
+        /** This part of each group (at least 3 faces) must meet the other one in time. */
+        val meet: Float = 0.1f,
+        /** Groups that do not must be this much more alike. */
         val far: Float = 0.06f,
         /** From here up to [join] the user is asked. */
         val ask: Float = 0.26f,
@@ -134,27 +136,46 @@ class PeopleClusterer(private val cfg: Config = Config()) {
     private fun periodOf(day: Int) = if (day <= 0) UNKNOWN else day / PERIOD
 
     /**
-     * Average similarity of all pairs of faces taken at about the same time; when the two groups never
-     * meet in time, of the faces closest in time.
+     * Average similarity of all pairs of faces taken at about the same time. When too few faces of
+     * either group meet in time, the faces next closest in time are added until enough do: one face
+     * with a wrong or missing date must not speak for everybody.
      */
     private fun score(a: Group, b: Group): Float {
-        if (a.period.size == 1 && b.period.size == 1) {
-            return dot(a.sum[0], b.sum[0]) / (a.count[0].toFloat() * b.count[0]) - if (apartBy(a.period[0], b.period[0]) > reach) cfg.far else 0f
+        val pa = a.period
+        val pb = b.period
+        if (pa.size == 1 && pb.size == 1) {
+            return dot(a.sum[0], b.sum[0]) / (a.count[0].toFloat() * b.count[0]) - if (apartBy(pa[0], pb[0]) > reach) cfg.far else 0f
         }
-        var least = Int.MAX_VALUE
-        for (x in a.period) for (y in b.period) least = min(least, apartBy(x, y))
-        val limit = max(least, reach)
-        val less = if (least > reach) cfg.far else 0f
+        val needA = min(a.n, max(3, (a.n * cfg.meet).toInt()))
+        val needB = min(b.n, max(3, (b.n * cfg.meet).toInt()))
+        var limit = reach
+        while (true) {
+            var next = Int.MAX_VALUE
+            var inA = 0
+            var inB = 0
+            for (i in pa.indices) {
+                var hit = false
+                for (y in pb) {
+                    val d = apartBy(pa[i], y)
+                    if (d <= limit) hit = true else next = min(next, d)
+                }
+                if (hit) inA += a.count[i]
+            }
+            for (j in pb.indices) if (pa.any { apartBy(it, pb[j]) <= limit }) inB += b.count[j]
+            if ((inA >= needA && inB >= needB) || next == Int.MAX_VALUE) break
+            limit = next
+        }
         var s = 0f
         var pairs = 0f
-        for (i in a.period.indices) for (j in b.period.indices) if (apartBy(a.period[i], b.period[j]) <= limit) {
+        for (i in pa.indices) for (j in pb.indices) if (apartBy(pa[i], pb[j]) <= limit) {
             s += dot(a.sum[i], b.sum[j])
             pairs += a.count[i].toFloat() * b.count[j]
         }
-        return s / pairs - less
+        return s / pairs - if (limit > reach) cfg.far else 0f
     }
 
-    private fun apartBy(x: Int, y: Int) = if (x == UNKNOWN || y == UNKNOWN) 0 else kotlin.math.abs(x - y)
+    /** Faces without a date are compared last, and with everybody. */
+    private fun apartBy(x: Int, y: Int) = if (x == UNKNOWN || y == UNKNOWN) FAR_AWAY else kotlin.math.abs(x - y)
 
     fun run(
         faces: List<Face>,
@@ -234,8 +255,11 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         // ---- join, best pair first ----
         val queue = PairHeap()
         fun offer(a: Int, b: Int) {
-            val s = score(groups[a], groups[b])
-            if (s >= bar) queue.add(s, min(a, b), max(a, b))
+            // same order as when it is checked below: sums of floats depend on it
+            val x = min(a, b)
+            val y = max(a, b)
+            val s = score(groups[x], groups[y])
+            if (s >= bar) queue.add(s, x, y)
         }
         for (a in start) groups[a].near.forEach { b -> if (a < b) offer(a, b) }
         val into = IntArray(groups.size) { it }
@@ -536,6 +560,7 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         /** Days per period of a [Group]. */
         private const val PERIOD = 180
         private const val UNKNOWN = -1
+        private const val FAR_AWAY = 100_000
 
         /** Faces this similar are the same person in any album. */
         private const val STRICT = 0.60f
