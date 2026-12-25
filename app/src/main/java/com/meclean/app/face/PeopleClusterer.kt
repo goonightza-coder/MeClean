@@ -220,7 +220,7 @@ class PeopleClusterer(private val cfg: Config = Config()) {
                 groups.add(Group(fixed.size))
                 fixed.add(false)
             }
-            if (f.clear) for (p in f.not) if (p != groups[g].person) refusedBy.add(groups[g].person to p)
+            if (f.clear || f.cluster >= 0) for (p in f.not) if (p != groups[g].person) refusedBy.add(groups[g].person to p)
             groupOf[i] = g
             if (f.clear) groups[g].add(periodOf(f.day), embs[i], 1)
         }
@@ -368,8 +368,9 @@ class PeopleClusterer(private val cfg: Config = Config()) {
                 if (u == null) ofGroup[g] = Left(g, intArrayOf(i)).also { left.add(it) } else u.faces += i
             }
         }
-        val galleries = galleries(faces, embs, groupOf, { personRoot(groups[it].person) }, ::known)
+        val galleries = galleries(faces, embs, groupOf, { personRoot(groups[it].person) }, ::known, ::personRoot)
         compare(left, galleries, faces, embs, photosOf, { personRoot(it) }, isCancelled)
+        val guessedIn = HashSet<Pair<Int, Long>>()
         for (u in left.sortedByDescending { it.score }) {
             val p = u.person
             if (p < 0) continue
@@ -382,7 +383,9 @@ class PeopleClusterer(private val cfg: Config = Config()) {
                 if (pr >= 0) personParent[pr] = p else groupOf[u.faces[0]] = galleries.getValue(p).group
             } else {
                 // someone the user has already seen in the wrong place is not offered to the next one
-                val again = u.faces.any { faces[it].not.isNotEmpty() }
+                // and nobody is in one photo twice: the most alike face counts
+                val again = u.faces.any { faces[it].not.isNotEmpty() || faces[it].photo in photos || p to faces[it].photo in guessedIn }
+                if (!again && u.score >= cfg.guess) for (i in u.faces) guessedIn.add(p to faces[i].photo)
                 for (i in u.faces) {
                     guessRoot[i] = p
                     guessScore[i] = if (again) min(u.score, cfg.guess / 2) else u.score
@@ -490,7 +493,7 @@ class PeopleClusterer(private val cfg: Config = Config()) {
     private class Gallery(val group: Int, val all: FloatArray, val size: Int, val middle: FloatArray, val refused: List<FloatArray>)
 
     private fun galleries(
-        faces: List<Face>, embs: Array<FloatArray>, groupOf: IntArray, personOf: (Int) -> Int, known: (Int) -> Boolean,
+        faces: List<Face>, embs: Array<FloatArray>, groupOf: IntArray, personOf: (Int) -> Int, known: (Int) -> Boolean, root: (Int) -> Int,
     ): Map<Int, Gallery> {
         val held = HashMap<Int, ArrayList<Int>>()
         val other = HashMap<Int, ArrayList<Int>>()
@@ -501,7 +504,7 @@ class PeopleClusterer(private val cfg: Config = Config()) {
             if (faces[i].cluster >= 0) held.getOrPut(p) { ArrayList() }.add(i) else if (faces[i].clear) other.getOrPut(p) { ArrayList() }.add(i)
         }
         val refused = HashMap<Int, ArrayList<FloatArray>>()
-        for (i in faces.indices) for (p in faces[i].not) refused.getOrPut(p) { ArrayList() }.add(embs[i])
+        for (i in faces.indices) for (p in faces[i].not) refused.getOrPut(root(p)) { ArrayList() }.add(embs[i])
         val out = HashMap<Int, Gallery>()
         for (p in held.keys + other.keys) {
             // a big person is represented by an even selection over the years
@@ -545,24 +548,32 @@ class PeopleClusterer(private val cfg: Config = Config()) {
                         // the exact comparison only for the most likely people
                         for (k in people.indices) rough[k] = u.faces.maxOf { dot(embs[it], people[k].value.middle) }
                         val order = people.indices.sortedByDescending { rough[it] }.take(LIKELY)
-                        var next = 0f
+                        var next = -1f
+                        var refusedBest = -1f
                         for (k in order) {
                             val (p, g) = people[k]
-                            if (u.faces.any { p in not[it] || photosOf[p]?.contains(faces[it].photo) == true }) continue
+                            if (u.faces.any { photosOf[p]?.contains(faces[it].photo) == true }) continue
                             var s = 0f
                             for (i in u.faces) s += closest(embs[i], g, sims)
                             s /= u.faces.size
+                            // looking like the one it is not makes everybody else less certain, not more
+                            if (u.faces.any { p in not[it] }) {
+                                refusedBest = max(refusedBest, s)
+                                continue
+                            }
                             // more like a face the user refused for this person than like the person
                             if (g.refused.isNotEmpty() && u.faces.any { i -> g.refused.any { dot(it, embs[i]) > s } }) continue
                             if (s > u.score) {
-                                next = max(u.score, 0f)
+                                next = u.score
                                 u.score = s
                                 u.person = p
                             } else if (s > next) {
                                 next = s
                             }
                         }
-                        if (u.person >= 0) u.score += (u.score - next) / 2
+                        next = max(next, refusedBest)
+                        // being ahead means nothing when there was nobody to compare with
+                        if (u.person >= 0 && next > -1f) u.score += (u.score - max(next, 0f)) / 2
                     }
                 } catch (e: Throwable) {
                     failure = e

@@ -365,7 +365,7 @@ class PeopleRepository(private val app: MeCleanApp) {
         // someone the user named never dissolves, even when the faces he saw then were deleted
         val withHeld = s.faces.mapNotNullTo(HashSet()) { f -> if (f.held) personOf[f.cluster] else null }
         val shown = s.persons.filter { it.number > 0 }.mapTo(HashSet()) { it.id }
-        val judged = s.apart.flatMapTo(HashSet()) { listOf(it.first, it.second) }
+        val judged = s.apart.flatMapTo(HashSet()) { listOf(it.first, it.second) }.apply { s.refused.values.forEach { addAll(it) } }
         val whole = s.persons.filter { (it.fixed || it.name != null || it.id in judged) && it.id !in withHeld }.mapTo(HashSet()) { it.id }
         return PeopleClusterer(PeopleClusterer.Config(threads = min(4, Runtime.getRuntime().availableProcessors()))).run(
             s.faces.map { f ->
@@ -727,6 +727,8 @@ class PeopleRepository(private val app: MeCleanApp) {
                 val here = db.faces().mapTo(HashSet()) { it.id }
                 for (f in no) if (f.id in here) db.refuse(d, f.id, target)
                 give(d, yes, target)
+                // what it was said about stays as it is, or the answer would point at nobody
+                if (no.isNotEmpty()) db.hold(d, target)
             }
             unhide(no) // unsure again, among the others
         }

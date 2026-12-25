@@ -309,7 +309,7 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
         for (o in others) setApart(db, into, o)
         db.execSQL("INSERT OR IGNORE INTO refused(face, person) SELECT face, $into FROM refused WHERE person=$from")
         db.execSQL("DELETE FROM refused WHERE person=$from")
-        db.execSQL("UPDATE face SET guess=$into WHERE guess=$from")
+        if (!keepNumber) db.execSQL("UPDATE face SET guess=$into WHERE guess=$from") // the sorting writes them all anyway
         val asked = ArrayList<Pair<Long, Float>>()
         db.rawQuery("SELECT a, b, score FROM question WHERE a=$from OR b=$from", null).use { c ->
             while (c.moveToNext()) asked.add((if (c.getLong(0) == from) c.getLong(1) else c.getLong(0)) to c.getFloat(2))

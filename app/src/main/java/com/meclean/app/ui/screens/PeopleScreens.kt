@@ -696,7 +696,7 @@ fun UnsurePeopleScreen(vm: PeopleViewModel, onBack: () -> Unit, onGuess: (Long) 
     ScreenBackground {
         val p = LocalPalette.current
         Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
-            BackHeader("ยังไม่แน่ใจว่าเป็นใคร", "${num(data.unsure.size)} ใบหน้า · " + if (sorting) "กำลังหาเพิ่มจากที่เพิ่งบอก" else "แยกกองให้แล้ว", onBack)
+            BackHeader("ยังไม่แน่ใจว่าเป็นใคร", "${num(data.unsure.size)} ใบหน้า · " + if (sorting) "กำลังจัดกองใหม่" else "แยกกองให้แล้ว", onBack)
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = 4.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
                 val guesses = data.guesses
                 if (guesses.isNotEmpty()) GlassCard(Modifier.fillMaxWidth(), corner = 18.dp, padding = 14.dp) {
@@ -734,6 +734,9 @@ fun UnsurePeopleScreen(vm: PeopleViewModel, onBack: () -> Unit, onGuess: (Long) 
 
 private const val FEW = 3
 
+/** Below this a face is not even a little like anybody known. */
+private const val HINT = 0.24f
+
 /** "น่าจะเป็นแม่อีก 14 หน้า": everything is ticked, the user takes out what is wrong. */
 @Composable
 fun GuessPeopleScreen(vm: PeopleViewModel, person: Long, onBack: () -> Unit) {
@@ -743,6 +746,7 @@ fun GuessPeopleScreen(vm: PeopleViewModel, person: Long, onBack: () -> Unit) {
     var ids by rememberSaveable { mutableStateOf<List<Long>?>(null) }
     var off by rememberSaveable { mutableStateOf(listOf<Long>()) }
     val now = data.guesses.firstOrNull { it.person.id == person }
+    OnResume { vm.refresh() }
     LaunchedEffect(data.loaded, now == null) {
         if (ids == null && data.loaded) if (now == null) onBack() else ids = now.faces.map { it.id }
     }
@@ -780,7 +784,7 @@ fun GuessPeopleScreen(vm: PeopleViewModel, person: Long, onBack: () -> Unit) {
                 onClick = {
                     sent = true
                     vm.confirm(person, yes, faces.filter { it.id in off })
-                    if (yes.isNotEmpty()) Toast.makeText(ctx, "เพิ่มให้${who.inText.trimEnd()} ${yes.size} หน้าแล้ว กำลังหาเพิ่ม", Toast.LENGTH_SHORT).show()
+                    if (yes.isNotEmpty()) Toast.makeText(ctx, "เพิ่มให้${who.inText.trimEnd()} ${yes.size} หน้าแล้ว แอปจะใช้หาเพิ่มให้", Toast.LENGTH_SHORT).show()
                     onBack()
                 },
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp), enabled = faces.isNotEmpty() && !sent,
@@ -885,12 +889,12 @@ fun WhoIsScreen(vm: PeopleViewModel, onBack: () -> Unit) {
             if (sent) return
             sent = true
             vm.assign(faces, who?.id, called)
-            Toast.makeText(ctx, "เพิ่มให้${who?.inText?.trimEnd() ?: called.trim()} ${faces.size} หน้าแล้ว กำลังหาเพิ่ม", Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, "เพิ่มให้${who?.inText?.trimEnd() ?: called.trim()} ${faces.size} หน้าแล้ว แอปจะใช้หาเพิ่มให้", Toast.LENGTH_SHORT).show()
             onBack()
         }
         val best = remember(data.people) {
             val votes = HashMap<Long, Float>()
-            for (f in faces) if (f.guess > 0) votes.merge(f.guess, f.likely, Float::plus)
+            if (faces.any { it.likely >= HINT }) for (f in faces) if (f.guess > 0) votes.merge(f.guess, f.likely, Float::plus)
             votes.entries.sortedByDescending { it.value }.firstNotNullOfOrNull { e -> data.people.firstOrNull { it.id == e.key && e.value > 0f } }
         }
         val rest = remember(data.people, best) { data.people.filter { it.id != best?.id }.sortedBy { it.name == null } }
@@ -909,7 +913,7 @@ fun WhoIsScreen(vm: PeopleViewModel, onBack: () -> Unit) {
                     }
                 }
                 if (best != null) {
-                    wide("t1") { Heading("น่าจะเป็น") }
+                    wide("t1") { Heading("อาจจะเป็น") }
                     wide("best") {
                         val shape = RoundedCornerShape(18.dp)
                         Row(
