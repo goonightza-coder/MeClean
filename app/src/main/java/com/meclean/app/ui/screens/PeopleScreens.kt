@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -149,7 +150,7 @@ private fun Chip(text: String, on: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun RowCard(onClick: () -> Unit, highlight: Boolean = false, content: @Composable () -> Unit) {
+private fun RowCard(onClick: () -> Unit, highlight: Boolean = false, content: @Composable RowScope.() -> Unit) {
     val p = LocalPalette.current
     val shape = RoundedCornerShape(18.dp)
     Row(
