@@ -54,10 +54,11 @@ fun rounds(albums: List<Album>, cfg: Config, rounds: Int, refuse: Boolean = true
             val np = r.personSource.size; val fx = BooleanArray(np) { r.personSource[it].let { s -> s >= 0 && fixed[s] } }
             val shown = shownOf(fs, r.clusterOf, r.personOf, np) { fx[it] }
             out[k].taps += taps
-            val major = tally(out[k], al, Out(shown, r.guessOf, r.pileOf))
+            val guess = IntArray(n) { if (r.guessScore[it] >= cfg.guess) r.guessOf[it] else -1 }
+            val major = tally(out[k], al, Out(shown, guess, r.pileOf))
             if (k == rounds) break
             val c = r.clusterOf.copyOf(); val nn = Array(n) { i -> not[i].map { r.personMerged[it] }.filter { it >= 0 }.toIntArray() }
-            for ((p, l) in (0 until n).filter { r.guessOf[it] >= 0 }.groupBy { r.guessOf[it] }) {
+            for ((p, l) in (0 until n).filter { guess[it] >= 0 }.groupBy { guess[it] }) {
                 val home = (0 until n).first { r.clusterOf[it] >= 0 && r.personOf[r.clusterOf[it]] == p }
                 val good = l.filter { fs[it].who == major[p] }; taps += 2 + minOf(l.size - good.size, good.size)
                 if (good.isNotEmpty()) fx[p] = true
@@ -94,8 +95,8 @@ fun main(args: Array<String>) {
     for ((n, a) in tests) { println("== $n: clear %.0f%%".format(100.0 * a.sumOf { x -> x.faces.count { it.clear } } / a.sumOf { it.faces.size })); println(before(a).text()); rounds(a, Config(), 3).forEach { println(it.text()) } }
     if (args.size > 2) { val b = Config()
         fun sweep(what: String, l: List<Pair<String, Config>>, k: Int, refuse: Boolean = true) { println("########## $what"); for ((n, a) in tests) { println("== $n"); for ((t, c) in l) println("%-16s ".format(t) + rounds(a, c, k, refuse)[k].text()) } }
-        sweep("bars for naming", listOf(.22f, .26f, .30f, .34f, .38f).flatMap { x -> listOf(.02f, .04f, .07f, .10f).map { m -> "$x $m" to b.copy(name = x, nameMargin = m) } }, 0)
-        sweep("bars for guessing", listOf(.10f, .14f, .18f, .22f).flatMap { x -> listOf(0f, .01f, .03f).map { m -> "$x $m" to b.copy(guess = x, guessMargin = m) } }, 0)
+        sweep("bar for naming", listOf(.42f, .46f, .50f, .54f, .58f).map { "$it" to b.copy(name = it) }, 0)
+        sweep("bar for guessing", listOf(.26f, .29f, .32f, .35f, .38f).map { "$it" to b.copy(guess = it) }, 0)
         sweep("piles", listOf(.24f, .28f, .32f, .36f, .40f).map { "$it" to b.copy(pile = it) }, 0)
         sweep("not remembering", listOf("chosen" to b), 2, false) }
 }

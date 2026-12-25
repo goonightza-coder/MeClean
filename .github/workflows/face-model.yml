@@ -57,7 +57,6 @@ jobs:
           git fetch -q --depth 1 origin tag v1.7 tag v1.8
           git show v1.8:app/src/main/java/com/meclean/app/face/PeopleClusterer.kt | sed 's/^package com.meclean.app.face/package old18/' > /tmp/Old18.kt
           git show v1.7:app/src/main/java/com/meclean/app/face/PeopleClusterer.kt | sed 's/^package com.meclean.app.face/package old17/' > /tmp/Old17.kt
-          sed 's/private fun withoutCommon/fun withoutCommon/' app/src/main/java/com/meclean/app/face/PeopleClusterer.kt > /tmp/PC.kt
-          kotlinc /tmp/PC.kt tools/face/Explore.kt tools/face/Measure.kt tools/face/MeasureHard.kt tools/face/MeasureLeft.kt /tmp/Old17.kt /tmp/Old18.kt -include-runtime -d /tmp/m.jar 2>&1 | grep -v warning || true
-          java -Xmx4g -cp /tmp/m.jar ExploreKt /tmp/hard /tmp/emb
-          pip install -q pandas scikit-learn; python tools/face/explore.py
+          kotlinc app/src/main/java/com/meclean/app/face/PeopleClusterer.kt tools/face/Measure.kt tools/face/MeasureHard.kt tools/face/MeasureLeft.kt /tmp/Old17.kt /tmp/Old18.kt -include-runtime -d /tmp/m.jar 2>&1 | grep -v warning || true
+          java -Xmx4g -cp /tmp/m.jar MeasureLeftKt /tmp/hard /tmp/emb sweep
+          java -Xmx4g -cp /tmp/m.jar MeasureHardKt /tmp/hard /tmp/emb

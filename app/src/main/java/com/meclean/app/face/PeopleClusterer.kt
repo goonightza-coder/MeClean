@@ -45,13 +45,13 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         val few: Int = 20,
         /** Faces taken within this many days are compared with each other. */
         val window: Int = 550,
-        /** A leftover face is given to a person when it is at least this similar to his closest pictures ... */
-        val name: Float = 0.30f,
-        /** ... and the next person is at least this much less similar. */
-        val nameMargin: Float = 0.04f,
-        /** The same for faces the user is only asked about. */
-        val guess: Float = 0.18f,
-        val guessMargin: Float = 0.01f,
+        /**
+         * A leftover face is given to the person whose closest pictures it is this similar to; being
+         * ahead of the next person counts half on top. Strangers are why this is so strict.
+         */
+        val name: Float = 0.50f,
+        /** From here on the user is asked whether it is that person. */
+        val guess: Float = 0.32f,
         /** Leftover faces nobody was guessed for are shown together from this average similarity on. */
         val pile: Float = 0.32f,
         /** Neighbours looked at per face. */
@@ -84,8 +84,8 @@ class PeopleClusterer(private val cfg: Config = Config()) {
      * [clusterOf] per face: output cluster or -1 (unsure). [personOf] per output cluster: output
      * person. [clusterSource] / [personSource]: the input index an output one continues, or -1 = new.
      * [personMerged] maps every input person to the output person with most of its faces (-1 = none).
-     * For faces of nobody the user would see: [guessOf] = the output person it probably is or -1, with
-     * [guessScore]; [pileOf] = a number shared by faces that probably are one person, or -1.
+     * For faces of nobody the user would see: [guessOf] = the output person it is most like or -1, with
+     * [guessScore] (a real guess from [Config.guess] on); [pileOf] = a number shared by faces that probably are one person, or -1.
      */
     class Result(
         val clusterOf: IntArray,
@@ -375,22 +375,23 @@ class PeopleClusterer(private val cfg: Config = Config()) {
             if (p < 0) continue
             val photos = photosOf[p] ?: HashSet<Long>().also { photosOf[p] = it }
             val pr = if (u.group >= 0) personRoot(groups[u.group].person) else -1
-            if (pr >= 0 && apart[pr]?.contains(p) == true) continue
-            if (u.score >= cfg.name && u.score - u.next >= cfg.nameMargin) {
+            if (u.score >= cfg.name) {
                 // another face of the same photo may have been more like this person
-                if (u.faces.any { faces[it].photo in photos }) continue
+                if (u.faces.any { faces[it].photo in photos } || (pr >= 0 && apart[pr]?.contains(p) == true)) continue
                 for (i in u.faces) photos.add(faces[i].photo)
                 if (pr >= 0) personParent[pr] = p else groupOf[u.faces[0]] = galleries.getValue(p).group
-            } else if (u.score >= cfg.guess && u.score - u.next >= cfg.guessMargin) {
+            } else {
+                // someone the user has already seen in the wrong place is not offered to the next one
+                val again = u.faces.any { faces[it].not.isNotEmpty() }
                 for (i in u.faces) {
                     guessRoot[i] = p
-                    guessScore[i] = u.score
+                    guessScore[i] = if (again) min(u.score, cfg.guess / 2) else u.score
                 }
             }
         }
         // the rest among themselves
         val pileOf = IntArray(faces.size) { -1 }
-        val rest = left.filter { u -> guessRoot[u.faces[0]] < 0 && (u.group < 0 && groupOf[u.faces[0]] < 0 || u.group >= 0 && !known(personRoot(groups[u.group].person))) }
+        val rest = left.filter { u -> guessScore[u.faces[0]] < cfg.guess && (u.group < 0 && groupOf[u.faces[0]] < 0 || u.group >= 0 && !known(personRoot(groups[u.group].person))) }
             .flatMap { it.faces.asList() }
         if (cfg.pile < STRICT && rest.size > 1 && !isCancelled()) {
             val r = PeopleClusterer(cfg.copy(join = cfg.pile, ask = cfg.pile, common = 0f, window = 0, far = 0f, pile = STRICT, name = 9f, guess = 9f))
@@ -483,7 +484,6 @@ class PeopleClusterer(private val cfg: Config = Config()) {
     private class Left(val group: Int, var faces: IntArray) {
         var person = -1
         var score = -1f
-        var next = 0f
     }
 
     /** What a person looks like: [size] pictures in [all], clear ones and those the user confirmed. */
@@ -545,6 +545,7 @@ class PeopleClusterer(private val cfg: Config = Config()) {
                         // the exact comparison only for the most likely people
                         for (k in people.indices) rough[k] = u.faces.maxOf { dot(embs[it], people[k].value.middle) }
                         val order = people.indices.sortedByDescending { rough[it] }.take(LIKELY)
+                        var next = 0f
                         for (k in order) {
                             val (p, g) = people[k]
                             if (u.faces.any { p in not[it] || photosOf[p]?.contains(faces[it].photo) == true }) continue
@@ -554,13 +555,14 @@ class PeopleClusterer(private val cfg: Config = Config()) {
                             // more like a face the user refused for this person than like the person
                             if (g.refused.isNotEmpty() && u.faces.any { i -> g.refused.any { dot(it, embs[i]) > s } }) continue
                             if (s > u.score) {
-                                u.next = max(u.score, 0f)
+                                next = max(u.score, 0f)
                                 u.score = s
                                 u.person = p
-                            } else if (s > u.next) {
-                                u.next = s
+                            } else if (s > next) {
+                                next = s
                             }
                         }
+                        if (u.person >= 0) u.score += (u.score - next) / 2
                     }
                 } catch (e: Throwable) {
                     failure = e
