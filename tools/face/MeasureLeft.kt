@@ -71,7 +71,7 @@ fun rounds(albums: List<Album>, cfg: Config, rounds: Int, refuse: Boolean = true
     return out
 }
 
-fun main(args: Array<String>) {
+fun leftTests(args: Array<String>): Map<String, List<Album>> {
     val h = args[0]; val family = set("$h/family.bin", true); val bad = set("$h/familybad.bin", true); val cfp = set("$h/cfp.bin"); val grow = set("$h/fgnet.bin")
     val rnd = Random(5); val tests = LinkedHashMap<String, List<Album>>()
     fun labelled(l: List<F>) = l.filter { it.who >= 0 }
@@ -85,6 +85,11 @@ fun main(args: Array<String>) {
         val by = lfw.lab.indices.groupBy { lfw.lab[it] }
         fun lf(i: Int, b: Boolean) = F(lfw.lab[i], i.toLong(), 14000 + rnd.nextInt(3000), (if (b) hl[i] else ln[i]) >= 10.8f, if (b) hard.emb[i] else lfw.emb[i])
         tests["40 friends, 1500 strangers"] = List(3) { Album("", (by.values.filter { it.size >= 10 }.shuffled(rnd).take(40).flatMap { it.shuffled(rnd).take(40) } + by.values.filter { it.size == 1 }.shuffled(rnd).take(1500).flatten()).map { lf(it, rnd.nextInt(2) == 0) }) } }
+    return tests
+}
+
+fun main(args: Array<String>) {
+    val tests = leftTests(args)
     println("########## what is left")
     for ((n, a) in tests) { println("== $n: clear %.0f%%".format(100.0 * a.sumOf { x -> x.faces.count { it.clear } } / a.sumOf { it.faces.size })); println(before(a).text()); rounds(a, Config(), 3).forEach { println(it.text()) } }
     if (args.size > 2) { val b = Config()

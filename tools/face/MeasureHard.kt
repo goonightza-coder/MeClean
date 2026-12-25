@@ -6,16 +6,16 @@ import java.nio.ByteOrder
 import kotlin.random.Random
 
 /** One face of a test album. [who] < 0 = nobody knows. */
-class F(val who: Int, val photo: Long, val day: Int, val clear: Boolean, val emb: FloatArray)
+class F(val who: Int, val photo: Long, val day: Int, val clear: Boolean, val emb: FloatArray, val quality: Float = 0.5f)
 class Album(val name: String, val faces: List<F>)
 
 fun set(f: String, dayIsMinute: Boolean = false): List<F> {
     val b = ByteBuffer.wrap(File(f).readBytes()).order(ByteOrder.LITTLE_ENDIAN)
     val n = b.int; val d = b.int; val extra = b.int + b.int + b.int
     return List(n) {
-        val l = b.int; val p = b.int; val t = b.int; val c = b.int; b.int; b.int; b.float; b.float; b.float; b.float
+        val l = b.int; val p = b.int; val t = b.int; val c = b.int; b.int; b.int; val len = b.float; val front = b.float; val score = b.float; val size = b.float
         val e = FloatArray(d) { b.float }; b.position(b.position() + extra * 4)
-        F(l, p.toLong(), if (dayIsMinute) t / 1440 else t, c == 1, e)
+        F(l, p.toLong(), if (dayIsMinute) t / 1440 else t, c == 1, e, score * (0.35f + 0.65f * front) * minOf(1f, size / 160f) * ((len - 8f) / 5f).coerceIn(0.1f, 1f))
     }
 }
 
