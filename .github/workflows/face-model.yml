@@ -9,8 +9,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Probe
+      - name: Look
         run: |
-          for u in http://chenlab.ece.cornell.edu/people/Andy/GallagherDataset.html http://chenlab.ece.cornell.edu/downloads.html https://yanweifu.github.io/FG_NET_data/index.html https://yanweifu.github.io/FG_NET_data/FGNET.zip http://yanweifu.github.io/FG_NET_data/FGNET.zip http://www.cfpw.io/ http://www.cfpw.io/cfp-dataset.zip https://people.eecs.berkeley.edu/~nzhang/piper.html https://www.fgnet.rsunit.com/ http://whdeng.cn/CALFW/index.html ; do
-            echo "== $u"; curl -sSL -m 60 -r 0-3000000 -o /tmp/x -w '%{http_code} %{size_download} %{content_type} %{url_effective}\n' "$u" || true
-            file /tmp/x | cut -c1-120; grep -aoiE 'href="[^"]*(zip|tar|gz|rar|tgz)[^"]*"' /tmp/x | head -8; done
+          curl -sSL -o /tmp/g.html http://chenlab.ece.cornell.edu/people/Andy/GallagherDataset.html
+          python3 -c "
+          import re;t=open('/tmp/g.html',encoding='latin1').read()
+          print(sorted(set(re.findall(r'(?:href|src)=\"?([^\" >]+)',t)))[:60])
+          b=re.sub(r'<style.*?</style>|<!--.*?-->','',t,flags=re.S);print(re.sub(r'\s+',' ',re.sub(r'<[^>]+>',' ',b))[:5000])"
+          curl -sSL -o /tmp/f.zip https://yanweifu.github.io/FG_NET_data/FGNET.zip; ls -la /tmp/f.zip; unzip -l /tmp/f.zip | head -30
+          curl -sSL https://yanweifu.github.io/FG_NET_data/index.html | sed 's/<[^>]*>/ /g' | tr -s ' \n' | head -c 1500
+          curl -sSL -o /tmp/c.zip http://www.cfpw.io/cfp-dataset.zip; ls -la /tmp/c.zip; unzip -l /tmp/c.zip | grep -v "/\._" | sed -n '1,30p'; unzip -l /tmp/c.zip | grep -i "txt\|readme" | grep -v "fiducials\|__MAC" | head -20
+          curl -sSL http://www.cfpw.io/ | sed 's/<[^>]*>/ /g' | tr -s ' \n' | head -c 1500
