@@ -124,6 +124,8 @@ class PeopleRepository(private val app: MeCleanApp) {
     init {
         // switched off, or the app was closed in the middle of deleting: nothing may be left behind
         if (!_enabled.value || prefs.getBoolean("wiping", false)) wipeJob = scope.launch(Dispatchers.IO) { deleteAll() }
+        // a better way of sorting came with an update: the faces are known, only sort them again
+        else if (prefs.getInt("sorter", 1) < SORTER) unsorted = true
     }
 
     private suspend fun deleteAll() = lock.withLock {
@@ -132,7 +134,7 @@ class PeopleRepository(private val app: MeCleanApp) {
         crops.wipe()
         db = FaceDb(app)
         edits++
-        prefs.edit().putBoolean("wiping", false).putBoolean("unsorted", false).apply()
+        prefs.edit().putBoolean("wiping", false).putBoolean("unsorted", false).remove("fullSort").apply()
     }
 
     // ---------------------------------------------------------------- scan
@@ -281,7 +283,7 @@ class PeopleRepository(private val app: MeCleanApp) {
 
     private class Snapshot(
         val edits: Int, val faces: List<FaceRow>, val embs: Map<Long, FloatArray>, val clusters: List<Map.Entry<Long, Long>>,
-        val persons: List<PersonRow>, val apart: List<Pair<Long, Long>>,
+        val persons: List<PersonRow>, val apart: List<Pair<Long, Long>>, val days: Map<Long, Int>,
     )
 
     /**
@@ -291,18 +293,25 @@ class PeopleRepository(private val app: MeCleanApp) {
     private suspend fun group(show: Boolean = true, stop: () -> Boolean = { false }) {
         if (show) _progress.update { it.copy(phase = PeoplePhase.GROUPING) }
         var turn = 0
+        val days = HashMap<Long, Int>()
+        for (i in MediaStoreReader.queryImages(app, emptySet())) days[i.id] = (i.dateTakenMs / 86_400_000L).toInt()
         while (true) {
             val s = lock.withLock {
                 val embs = db.embeddings()
-                Snapshot(edits, db.faces().filter { it.id in embs }, embs, db.clusters().entries.toList(), db.persons(), db.apart())
+                Snapshot(edits, db.faces().filter { it.id in embs }, embs, db.clusters().entries.toList(), db.persons(), db.apart(), days)
             }
-            val r = sort(s, stop)
+            // everything the user has not judged is sorted from scratch; in a very big album once a week
+            val now = System.currentTimeMillis()
+            val full = s.faces.count { it.clear && !it.held } <= FULL_SORT || prefs.getInt("sorter", 1) < SORTER ||
+                now - prefs.getLong("fullSort", 0L) !in 0 until 7 * 24 * 3600_000L
+            val r = sort(s, full, stop)
             if (!_enabled.value || stop()) throw CancellationException() // the result is not complete
             val saved = lock.withLock {
                 if (edits != s.edits) false else {
                     save(s, r)
                     edits++
                     unsorted = false
+                    if (full) prefs.edit().putInt("sorter", SORTER).putLong("fullSort", now).apply()
                     crops.keepOnly(s.faces.mapTo(HashSet()) { it.id })
                     true
                 }
@@ -313,11 +322,22 @@ class PeopleRepository(private val app: MeCleanApp) {
         }
     }
 
-    private fun sort(s: Snapshot, stop: () -> Boolean): PeopleClusterer.Result {
+    private fun sort(s: Snapshot, full: Boolean, stop: () -> Boolean): PeopleClusterer.Result {
         val cIndex = HashMap<Long, Int>().apply { s.clusters.forEachIndexed { i, c -> put(c.key, i) } }
         val pIndex = HashMap<Long, Int>().apply { s.persons.forEachIndexed { i, p -> put(p.id, i) } }
+        val personOf = s.clusters.associate { it.key to it.value }
+        // someone the user named never dissolves, even when the faces he saw then were deleted
+        val withHeld = s.faces.mapNotNullTo(HashSet()) { f -> if (f.held) personOf[f.cluster] else null }
+        val whole = s.persons.filter { (it.fixed || it.name != null) && it.id !in withHeld }.mapTo(HashSet()) { it.id }
         return PeopleClusterer(PeopleClusterer.Config(threads = min(4, Runtime.getRuntime().availableProcessors()))).run(
-            s.faces.map { PeopleClusterer.Face(it.photo, s.embs.getValue(it.id), it.clear, cIndex[it.cluster] ?: -1) },
+            s.faces.map { f ->
+                val person = personOf[f.cluster]
+                val stays = !full || f.held || person in whole
+                PeopleClusterer.Face(
+                    f.photo, s.embs.getValue(f.id), f.clear, if (stays) cIndex[f.cluster] ?: -1 else -1,
+                    person?.let { pIndex[it] } ?: -1, s.days[f.photo] ?: 0,
+                )
+            },
             s.clusters.map { PeopleClusterer.Cluster(pIndex.getValue(it.value)) },
             s.persons.map { PeopleClusterer.Person(it.fixed, it.number > 0) },
             s.apart.mapNotNull { (a, b) -> (pIndex[a] ?: return@mapNotNull null) to (pIndex[b] ?: return@mapNotNull null) },
@@ -330,7 +350,7 @@ class PeopleRepository(private val app: MeCleanApp) {
         // people that were joined: names never clash (two named people are not joined)
         for (i in s.persons.indices) {
             val to = r.personMerged[i]
-            if (to >= 0 && personId[to] != s.persons[i].id) db.mergePersons(d, s.persons[i].id, personId[to])
+            if (to >= 0 && personId[to] != s.persons[i].id && !s.persons[i].fixed) db.mergePersons(d, s.persons[i].id, personId[to])
         }
         val clusterId = LongArray(r.clusterSource.size) { i ->
             r.clusterSource[i].let { if (it >= 0) s.clusters[it].key else db.newCluster(d, personId[r.personOf[i]]) }
@@ -531,7 +551,9 @@ class PeopleRepository(private val app: MeCleanApp) {
     fun rename(person: Long, name: String) {
         val clean = name.trim().take(40)
         change { d ->
-            d.execSQL("UPDATE person SET name=?, fixed=1 WHERE id=?", arrayOf<Any?>(clean.ifEmpty { null }, db.resolve(d, person)))
+            val who = db.resolve(d, person)
+            d.execSQL("UPDATE person SET name=?, fixed=1 WHERE id=?", arrayOf<Any?>(clean.ifEmpty { null }, who))
+            db.hold(d, who)
         }
     }
 
@@ -554,12 +576,19 @@ class PeopleRepository(private val app: MeCleanApp) {
             if (keep.id == gone.id) return@change
             db.mergePersons(d, gone.id, keep.id)
             d.execSQL("UPDATE person SET name=?, fixed=1 WHERE id=?", arrayOf<Any?>(keep.name ?: gone.name, keep.id))
+            db.hold(d, keep.id)
         }
     }
 
     fun different(a: Long, b: Long) {
         val last = answer(a, b)
-        change(sortAgain = last, undo = { answered.remove(pair(a, b)) }) { d -> db.setApart(d, db.resolve(d, a), db.resolve(d, b)) }
+        change(sortAgain = last, undo = { answered.remove(pair(a, b)) }) { d ->
+            val x = db.resolve(d, a)
+            val y = db.resolve(d, b)
+            db.setApart(d, x, y)
+            db.hold(d, x)
+            db.hold(d, y)
+        }
     }
 
     /** "ไม่แน่ใจ": not asked again until the next scan or app start. */
@@ -578,7 +607,9 @@ class PeopleRepository(private val app: MeCleanApp) {
             val p = db.newPerson(d, false)
             db.setCluster(d, listOf(f.id), db.newCluster(d, p))
             db.setApart(d, p, who)
+            db.hold(d, p)
         }
+        db.hold(d, who)
     }
 
     /**
@@ -604,6 +635,7 @@ class PeopleRepository(private val app: MeCleanApp) {
                 else -> db.setCluster(d, listOf(f.id), db.newCluster(d, target))
             }
             d.execSQL("UPDATE person SET fixed=1 WHERE id=$target")
+            db.hold(d, target)
         }
     }
 
@@ -629,6 +661,10 @@ class PeopleRepository(private val app: MeCleanApp) {
         private const val SIDE = 2048
         private const val MAX_FACES = 60
         private const val MAX_QUESTIONS = 10
+
+        /** Raised when PeopleClusterer changes so much that every album should be sorted again. */
+        private const val SORTER = 2
+        private const val FULL_SORT = 15_000
 
         /** A person is shown from this many photos on. */
         private const val SHOWN = 3

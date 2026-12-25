@@ -4,7 +4,7 @@ import collections, glob, os, random, re, sqlite3, subprocess, sys, time
 import cv2, numpy as np
 from PIL import Image
 
-lfw, apk, out = sys.argv[1:4]
+lfw, apk, out = sys.argv[1:4]; before = sys.argv[4] if len(sys.argv) > 4 else None
 os.makedirs(out, exist_ok=True); os.makedirs("/tmp/album", exist_ok=True)
 rnd = random.Random(5)
 def sh(c, t=120): return subprocess.run(c, shell=True, capture_output=True, text=True, timeout=t).stdout
@@ -40,7 +40,7 @@ print("album", len(truth), "photos", sum(map(len, truth.values())), "faces")
 
 print(sh("adb root"), sh("adb wait-for-device; adb shell mkdir -p /sdcard/Pictures/album; adb push /tmp/album/. /sdcard/Pictures/album/ | tail -1", 300))
 sh("adb shell content call --method scan_volume --uri content://media --arg external_primary"); time.sleep(5)
-print(sh(f"adb install -r -g {apk}", 300)); sh("adb logcat -c"); sh("adb shell settings put global hide_error_dialogs 1")
+print(sh(f"adb install -r -g {before or apk}", 300)); sh("adb logcat -c"); sh("adb shell settings put global hide_error_dialogs 1")
 shot = 0
 def texts():
     for _ in range(3):
@@ -61,20 +61,21 @@ def tap(word, wait=2.0, hold=False):
                 sh(f"adb shell input swipe {x} {y} {x} {y} 900" if hold else f"adb shell input tap {x} {y}"); time.sleep(wait); return b
         time.sleep(1)
     print("!! not on screen:", word); return None
-sh("adb shell am start -W -n com.meclean.app/.MainActivity"); time.sleep(4)
-show("home"); tap("คนในรูป"); show("intro"); t0 = time.time(); tap("เปิดใช้", 3); show("running")
-while time.time() - t0 < 300:
-    t = " ".join(a for a, _ in texts())
-    if "กำลัง" not in t and "ตรวจแล้ว" in t: break
-    time.sleep(3)
-print("search took about %.0f s" % (time.time() - t0)); time.sleep(3); show("people")
+def search():
+    sh("adb shell am start -W -n com.meclean.app/.MainActivity"); time.sleep(4)
+    show("home"); tap("คนในรูป"); show("intro"); t0 = time.time(); tap("เปิดใช้", 3); show("running")
+    while time.time() - t0 < 300:
+        t = " ".join(a for a, _ in texts())
+        if "กำลัง" not in t and "ตรวจแล้ว" in t: break
+        time.sleep(3)
+    print("search took about %.0f s" % (time.time() - t0)); time.sleep(3); show("people")
 
 def judge(tagname):
     sh("adb shell am force-stop com.meclean.app") if tagname == "end" else None
     for e in ("", "-wal", "-shm"): sh(f"rm -f /tmp/people.db{e}; adb pull /data/data/com.meclean.app/databases/people.db{e} /tmp/people.db{e}")
     ids = {int(i): f for i, f in re.findall(r"_id=(\d+), _display_name=(\S+)", sh("adb shell content query --uri content://media/external/images/media --projection _id:_display_name"))}
     c = sqlite3.connect("/tmp/people.db")
-    rows = c.execute("SELECT f.photo, f.l, f.clear, cl.person, p.number FROM face f LEFT JOIN cluster cl ON cl.id=f.cluster LEFT JOIN person p ON p.id=cl.person ORDER BY f.photo, f.l").fetchall()
+    rows = c.execute("SELECT f.photo, f.l, f.clear, cl.person, p.number, p.name FROM face f LEFT JOIN cluster cl ON cl.id=f.cluster LEFT JOIN person p ON p.id=cl.person ORDER BY f.photo, f.l").fetchall()
     by = collections.defaultdict(list)
     for r in rows: by[r[0]].append(r)
     exact = sum(len(by.get(i, [])) == len(truth[f]) for i, f in ids.items() if f in truth)
@@ -82,23 +83,27 @@ def judge(tagname):
     for i, f in ids.items():
         if f in truth and len(by.get(i, [])) == len(truth[f]):
             for r, name in zip(by[i], truth[f]):  # both from left to right
-                if r[4]: who[r[4]][name] += 1
+                if r[4]: who[r[5] or r[4]][name] += 1
                 where[name][r[4] or 0] += 1
     print(f"### {tagname}: {len(rows)} faces, right number of faces in {exact} of {len(truth)} photos, people shown {len(who)} (12 real)")
-    for k, v in sorted(who.items()): print("   person", k, dict(v))
+    for k, v in sorted(who.items(), key=str): print("   person", k, dict(v))
     print("   the 12:", {n: dict(v) for n, v in where.items() if sum(v.values()) >= 8})
     print("   apart", c.execute("SELECT COUNT(*) FROM apart").fetchone(), "questions", c.execute("SELECT a,b,score FROM question").fetchall())
-judge("after the search")
-
-def bounds(tagname):
-    size = sh("adb shell wm size").split()[-1]
-    print(f"~~~ {tagname} on {size}:", "; ".join(f"{a[:26]}@{b}" for a, b in texts()))
 def cell(name):  # the picture above a person's name
     for _ in range(3):
         for a, b in texts():
             if a == name: sh(f"adb shell input tap {(b[0]+b[2])//2} {b[1]-90}"); time.sleep(3); return True
         time.sleep(1)
     print("!! no person", name)
+if before:  # what an update does to someone who used 1.7
+    search(); judge("1.7"); cell("คนที่ 1"); tap("แก้ชื่อ"); sh("adb shell input text Mae"); time.sleep(1); tap("บันทึก", 5); judge("1.7 with a name")
+    print(sh(f"adb install -r -g {apk}", 300)); sh("adb shell am start -W -n com.meclean.app/.MainActivity"); time.sleep(12); show("home after the update"); tap("คนในรูป", 5); show("people after the update"); judge("after the update")
+    sh("adb shell pm clear com.meclean.app"); [sh(f"adb shell pm grant com.meclean.app android.permission.{x}") for x in ("READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO", "POST_NOTIFICATIONS")]
+search(); judge("after the search")
+
+def bounds(tagname):
+    size = sh("adb shell wm size").split()[-1]
+    print(f"~~~ {tagname} on {size}:", "; ".join(f"{a[:26]}@{b}" for a, b in texts()))
 def back(k=1):
     for _ in range(k): sh("adb shell input keyevent 4"); time.sleep(2)
 def sql(q):  # the app must be stopped

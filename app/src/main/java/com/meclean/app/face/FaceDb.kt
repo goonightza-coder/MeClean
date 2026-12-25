@@ -19,6 +19,8 @@ class FaceRow(
     val clear: Boolean,
     /** 0 = unsure. */
     val cluster: Long,
+    /** The user has seen it with this person and named, joined or judged them: never moved again. */
+    val held: Boolean = false,
 )
 
 class PersonRow(
@@ -33,7 +35,7 @@ class PersonRow(
 class QuestionRow(val a: Long, val b: Long, val score: Float)
 
 /** Everything the face feature knows. App-private, not backed up, removed by [wipe]. */
-class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NAME, null, 1) {
+class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NAME, null, 2) {
     init {
         setWriteAheadLoggingEnabled(true)
     }
@@ -52,7 +54,7 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
         db.execSQL("CREATE TABLE moved(old INTEGER PRIMARY KEY NOT NULL, new INTEGER NOT NULL)")
         db.execSQL(
             "CREATE TABLE face(id INTEGER PRIMARY KEY AUTOINCREMENT, photo INTEGER NOT NULL, l REAL, t REAL, r REAL, b REAL, " +
-                "quality REAL NOT NULL, clear INTEGER NOT NULL, emb BLOB NOT NULL, cluster INTEGER NOT NULL DEFAULT 0)"
+                "quality REAL NOT NULL, clear INTEGER NOT NULL, emb BLOB NOT NULL, cluster INTEGER NOT NULL DEFAULT 0, held INTEGER NOT NULL DEFAULT 0)"
         )
         db.execSQL("CREATE INDEX face_photo ON face(photo)")
         db.execSQL("CREATE TABLE cluster(id INTEGER PRIMARY KEY AUTOINCREMENT, person INTEGER NOT NULL)")
@@ -61,7 +63,16 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
         db.execSQL("CREATE TABLE question(a INTEGER NOT NULL, b INTEGER NOT NULL, score REAL NOT NULL, PRIMARY KEY(a, b))")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE face ADD COLUMN held INTEGER NOT NULL DEFAULT 0")
+            // everyone the user named or judged in 1.7 stays exactly as they are
+            db.execSQL(
+                "UPDATE face SET held=1 WHERE cluster IN (SELECT id FROM cluster WHERE person IN " +
+                    "(SELECT id FROM person WHERE fixed=1 UNION SELECT a FROM apart UNION SELECT b FROM apart))"
+            )
+        }
+    }
 
     /** photo id -> (modified, size) it was read at; also photos that failed too often to try again. */
     fun photos(): HashMap<Long, Pair<Long, Long>> {
@@ -81,11 +92,11 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
 
     fun faces(): List<FaceRow> {
         val out = ArrayList<FaceRow>()
-        readableDatabase.rawQuery("SELECT id, photo, l, t, r, b, quality, clear, cluster FROM face ORDER BY id", null).use { c ->
+        readableDatabase.rawQuery("SELECT id, photo, l, t, r, b, quality, clear, cluster, held FROM face ORDER BY id", null).use { c ->
             while (c.moveToNext()) out.add(
                 FaceRow(
                     c.getLong(0), c.getLong(1), c.getFloat(2), c.getFloat(3), c.getFloat(4), c.getFloat(5),
-                    c.getFloat(6), c.getInt(7) != 0, c.getLong(8),
+                    c.getFloat(6), c.getInt(7) != 0, c.getLong(8), c.getInt(9) != 0,
                 )
             )
         }
@@ -151,15 +162,16 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
      * user said about it is lost.
      */
     fun putPhoto(photo: Long, modified: Long, size: Long, faces: List<NewFace>) = tx { db ->
-        val before = ArrayList<Pair<FloatArray, Long>>()
-        db.rawQuery("SELECT emb, cluster FROM face WHERE photo=$photo AND cluster>0", null).use { c ->
-            while (c.moveToNext()) unpack(c.getBlob(0))?.let { before.add(it to c.getLong(1)) }
+        class Before(val emb: FloatArray, val cluster: Long, val held: Int)
+        val before = ArrayList<Before>()
+        db.rawQuery("SELECT emb, cluster, held FROM face WHERE photo=$photo AND cluster>0", null).use { c ->
+            while (c.moveToNext()) unpack(c.getBlob(0))?.let { before.add(Before(it, c.getLong(1), c.getInt(2))) }
         }
-        fun clusterOf(f: NewFace): Long {
-            val best = before.maxByOrNull { PeopleClusterer.dot(it.first, f.emb) } ?: return 0L
-            if (PeopleClusterer.dot(best.first, f.emb) < SAME_FACE) return 0L
+        fun known(f: NewFace): Before? {
+            val best = before.maxByOrNull { PeopleClusterer.dot(it.emb, f.emb) } ?: return null
+            if (PeopleClusterer.dot(best.emb, f.emb) < SAME_FACE) return null
             before.remove(best)
-            return best.second
+            return best
         }
         db.delete("face", "photo=?", arrayOf(photo.toString()))
         db.delete("failed", "id=?", arrayOf(photo.toString()))
@@ -176,7 +188,10 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
             put("b", f.box.bottom / f.height)
             put("quality", f.quality)
             put("clear", if (f.clear) 1 else 0)
-            put("cluster", clusterOf(f))
+            known(f)?.let {
+                put("cluster", it.cluster)
+                put("held", it.held)
+            }
             put("emb", ByteBuffer.allocate(f.emb.size * 4).order(ByteOrder.LITTLE_ENDIAN).also { b -> f.emb.forEach { b.putFloat(it) } }.array())
         })
     }
@@ -214,6 +229,10 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
     fun setCluster(db: SQLiteDatabase, faces: Collection<Long>, cluster: Long) {
         for (part in faces.chunked(500)) db.execSQL("UPDATE face SET cluster=$cluster WHERE id IN (${part.joinToString(",")})")
     }
+
+    /** From now on the faces [person] has are kept together (see [FaceRow.held]). */
+    fun hold(db: SQLiteDatabase, person: Long) =
+        db.execSQL("UPDATE face SET held=1 WHERE cluster IN (SELECT id FROM cluster WHERE person=$person)")
 
     fun setApart(db: SQLiteDatabase, a: Long, b: Long) {
         if (a == b) return

@@ -125,11 +125,7 @@ fun main(args: Array<String>) {
     fun sweep(tag: String, cfgs: List<Pair<String, Config>>) { println("########## $tag"); for ((c, x) in cfgs) show(c, quick.map { judge(tests[it]!!, sorter(x)) }) }
     fun sweepAsk(tag: String, cfgs: List<Pair<String, Config>>) { println("########## $tag"); for ((c, x) in cfgs) show(c, quick.map { answered(tests[it]!!, x, 2, 10) }) }
     val b = Config()
-    sweep("far", listOf(0f, 0.03f, 0.06f, 0.09f, 0.12f).flatMap { f -> listOf(0.38f, 0.40f, 0.42f).map { j -> "far $f join $j" to b.copy(far = f, join = j) } })
-    sweepAsk("far, 2 x 10 answers", listOf(0f, 0.03f, 0.06f, 0.09f, 0.12f).flatMap { f -> listOf(0.38f, 0.40f, 0.42f).map { j -> "far $f join $j" to b.copy(far = f, join = j) } })
-    sweep("few", listOf(0, 5, 10, 20, 40).map { f -> "few $f" to b.copy(few = f) })
-    println("########## first questions in a big album")
-    for (m in listOf(0f, 0.5f, 1f, 2f)) line("margin $m", judge(tests["everyone in LFW"]!!, sorter(b.copy(askMargin = m))))
+    sweep("around the chosen numbers", listOf("join .36" to b.copy(join = .36f), "join .40" to b.copy(join = .40f), "far .03" to b.copy(far = .03f), "far .09" to b.copy(far = .09f), "nothing common" to b.copy(common = 0f), "any time" to b.copy(window = 100000)))
     println("########## time of a big album")
     for (n in listOf(5000, 20000, 40000)) { val r = java.util.Random(1); fun u() = FloatArray(128) { r.nextGaussian().toFloat() }.also { PeopleClusterer.normalize(it) }
         val c = List(300) { u() }; val f = List(n) { val k = if (r.nextInt(4) == 0) u() else c[r.nextInt(300)]; F(0, (it / 2).toLong(), 12000 + r.nextInt(3600), true, FloatArray(128) { d -> k[d] + r.nextGaussian().toFloat() * 0.07f }.also { PeopleClusterer.normalize(it) }) }
