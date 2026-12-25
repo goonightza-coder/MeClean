@@ -43,14 +43,14 @@ fun main(args: Array<String>) {
         val all = s.lab.indices.toList().toIntArray()
         val by = all.groupBy { s.lab[it] }
         println("== $n: ${all.size} faces, ${by.size} people")
-        for (j in listOf(0.30f, 0.33f, 0.36f, 0.39f, 0.42f, 0.45f, 0.50f)) measure("LFW all", s, all, PeopleClusterer.Config(join = j))
+        for (j in listOf(0.42f, 0.45f, 0.48f)) measure("LFW all", s, all, PeopleClusterer.Config(join = j))
         // an album: a few people with many photos, some friends, many strangers
         val rnd = Random(7)
         val many = by.values.filter { it.size >= 20 }.shuffled(rnd).take(25).flatMap { it.shuffled(rnd).take(80) }
         val few = by.values.filter { it.size in 4..19 }.shuffled(rnd).take(60).flatten()
         val once = by.values.filter { it.size == 1 }.shuffled(rnd).take(600).flatten()
         val album = (many + few + once).toIntArray()
-        for (j in listOf(0.33f, 0.36f, 0.39f, 0.42f, 0.45f, 0.50f)) measure("album ${album.size}", s, album, PeopleClusterer.Config(join = j))
+        for (j in listOf(0.42f, 0.45f, 0.48f)) measure("album ${album.size}", s, album, PeopleClusterer.Config(join = j))
         // a quarter of the faces far away or shaken
         val hard = load(args[0] + "/hard.bin"); val hl = floats(args[0] + "/hardlen.bin"); val ln = floats(args[0] + "/len.bin")
         val bad = album.filter { rnd.nextInt(4) == 0 }.toHashSet()

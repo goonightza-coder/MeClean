@@ -70,6 +70,9 @@ import com.meclean.app.model.Category
 import com.meclean.app.model.ScanPhase
 import com.meclean.app.ui.GlassCard
 import com.meclean.app.ui.MainViewModel
+import com.meclean.app.ui.PeopleViewModel
+import com.meclean.app.face.PeoplePhase
+import androidx.compose.material.icons.outlined.Face
 import com.meclean.app.ui.OnResume
 import com.meclean.app.ui.OutlineButton
 import com.meclean.app.ui.Permissions
@@ -159,6 +162,8 @@ fun HomeScreen(
     onOpenScanning: () -> Unit,
     onRequestPermission: () -> Unit,
     onClean: () -> Unit,
+    people: PeopleViewModel,
+    onPeople: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val result by vm.result.collectAsStateWithLifecycle()
@@ -174,6 +179,7 @@ fun HomeScreen(
     OnResume {
         perms = readPerms(ctx)
         vm.refreshStorage()
+        people.refresh()
     }
 
     TabScaffold(currentRoute = "home", onTab = onTab) {
@@ -188,7 +194,7 @@ fun HomeScreen(
         // Scrolling stays as a fallback for very short screens or large system font sizes.
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val h = maxHeight
-            val ring = (h * 0.25f).coerceIn(116.dp, 184.dp)
+            val ring = (h * 0.23f).coerceIn(108.dp, 180.dp)
             val small = h < 640.dp
             Column(
                 modifier = Modifier
@@ -326,9 +332,52 @@ fun HomeScreen(
                         }
                         Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = p.muted, modifier = Modifier.size(22.dp))
                     }
+                    PeopleRow(people, onPeople)
                 }
             }
         }
+    }
+}
+
+/** Entry to "คนในรูป". */
+@Composable
+private fun PeopleRow(vm: PeopleViewModel, onClick: () -> Unit) {
+    val p = LocalPalette.current
+    val on by vm.enabled.collectAsStateWithLifecycle()
+    val data by vm.data.collectAsStateWithLifecycle()
+    val pr by vm.progress.collectAsStateWithLifecycle()
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clip(shape)
+            .background(p.card)
+            .border(BorderStroke(1.dp, p.cardBorder), shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (on && data.people.isNotEmpty()) {
+            FaceStack(data.people.take(3).map { it.cover }, 34.dp)
+        } else {
+            Icon(Icons.Outlined.Face, contentDescription = null, tint = p.accent, modifier = Modifier.size(24.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text("คนในรูป", color = p.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Text(
+                when {
+                    !on -> "แยกรูปตามใบหน้า ดูว่าใครอยู่ในรูปไหน"
+                    pr.phase == PeoplePhase.FACES && pr.total > 0 -> "กำลังหาใบหน้า ${thousands(pr.done)} / ${thousands(pr.total)} รูป"
+                    pr.running -> "กำลังแยกแต่ละคน"
+                    !data.loaded -> "กำลังโหลด"
+                    else -> "${data.people.size} คน" + if (data.questions.isNotEmpty()) " · มี ${data.questions.size} ข้อให้ยืนยัน" else ""
+                },
+                color = p.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = p.muted, modifier = Modifier.size(22.dp))
     }
 }
 

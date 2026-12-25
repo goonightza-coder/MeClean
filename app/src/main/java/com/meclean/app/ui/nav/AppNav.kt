@@ -21,6 +21,11 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.meclean.app.ui.MainViewModel
+import com.meclean.app.ui.PeopleViewModel
+import com.meclean.app.ui.screens.AskPeopleScreen
+import com.meclean.app.ui.screens.PeopleScreen
+import com.meclean.app.ui.screens.PersonScreen
+import com.meclean.app.ui.screens.UnsurePeopleScreen
 import com.meclean.app.ui.Permissions
 import com.meclean.app.ui.UiEvent
 import com.meclean.app.clean.CleanKind
@@ -63,6 +68,7 @@ private fun explainDenied(ctx: Context) {
 @Composable
 fun AppNav() {
     val vm: MainViewModel = viewModel()
+    val people: PeopleViewModel = viewModel()
     val ctx = LocalContext.current
     val nav = rememberNavController()
     val start = remember { if (Permissions.mediaGranted(ctx)) "home" else "permission" }
@@ -141,8 +147,26 @@ fun AppNav() {
                 onOpenScanning = { nav.navigate("scanning") },
                 onRequestPermission = { catPermLauncher.launch(Permissions.required()) },
                 onClean = { nav.navigate("clean") { launchSingleTop = true } },
+                people = people,
+                onPeople = { nav.navigate("people") { launchSingleTop = true } },
             )
         }
+        composable("people") {
+            PeopleScreen(
+                vm = people,
+                onBack = { nav.popBackStack("home", false) },
+                onPeople = { ids -> if (ids.isNotEmpty()) nav.navigate("person/${ids.joinToString(",")}") { launchSingleTop = true } },
+                onAsk = { nav.navigate("peopleAsk") { launchSingleTop = true } },
+                onUnsure = { nav.navigate("peopleUnsure") { launchSingleTop = true } },
+                onRequestPermission = { catPermLauncher.launch(Permissions.required()) },
+            )
+        }
+        composable("person/{ids}", arguments = listOf(navArgument("ids") { type = NavType.StringType })) { entry ->
+            val ids = remember(entry) { entry.arguments?.getString("ids").orEmpty().split(",").mapNotNull { it.toLongOrNull() } }
+            PersonScreen(vm = people, ids = ids, onBack = { nav.popBackStack("people", false) })
+        }
+        composable("peopleAsk") { AskPeopleScreen(vm = people, onBack = { nav.popBackStack("people", false) }) }
+        composable("peopleUnsure") { UnsurePeopleScreen(vm = people, onBack = { nav.popBackStack("people", false) }) }
         composable("clean") {
             CleanScreen(
                 vm = vm,
@@ -217,7 +241,7 @@ fun AppNav() {
             )
         }
         composable("trash") { TrashScreen(vm = vm, onTab = onTab) }
-        composable("settings") { SettingsScreen(vm = vm, onTab = onTab) }
+        composable("settings") { SettingsScreen(vm = vm, people = people, onTab = onTab) }
         composable("done") {
             DoneScreen(
                 vm = vm,

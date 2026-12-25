@@ -20,20 +20,22 @@ import kotlin.math.sqrt
  *    look tells how alike different people of this family can be.
  * 4. Small, blurred or turned faces never start or join groups; they are only assigned to a person
  *    who clearly wins over the runner-up, otherwise they stay "unsure".
+ *
+ * The numbers in [Config] were chosen with tools/face/Measure.kt on LFW (see its README).
  */
 class PeopleClusterer(private val cfg: Config = Config()) {
 
     data class Config(
         /** Average similarity needed to join two groups. */
-        val join: Float = 0.42f,
+        val join: Float = 0.45f,
         /** From here up to [join] the user is asked. */
-        val ask: Float = 0.30f,
+        val ask: Float = 0.34f,
         /** The adaptive bar never rises more than this above [join]. */
-        val maxRaise: Float = 0.12f,
+        val maxRaise: Float = 0.10f,
         /** A weak face is assigned when it is at least this similar to the person ... */
-        val weakAssign: Float = 0.42f,
+        val weakAssign: Float = 0.39f,
         /** ... and the next person is at least this much less similar. */
-        val weakMargin: Float = 0.08f,
+        val weakMargin: Float = 0.10f,
         /** Neighbours looked at per face. */
         val neighbours: Int = 48,
         /** Two groups may share this part of their photos (collages, mirrors) and still join. */
@@ -111,13 +113,13 @@ class PeopleClusterer(private val cfg: Config = Config()) {
                 gr.n++
             }
         }
-        // a cluster whose clear faces were all deleted is still compared through its weak ones
+        // a cluster with no clear face (the user put it there) is compared through its weak ones
+        val onlyWeak = BooleanArray(clusters.size) { groups[it].n == 0 }
         for (i in faces.indices) {
             val g = groupOf[i]
-            if (g in clusters.indices && groups[g].n == 0) {
-                val v = faces[i]
-                for (k in faces.indices) if (groupOf[k] == g) { add(groups[g].sum, faces[k].emb); groups[g].n++ }
-                if (v.emb.isEmpty()) groups[g].n = 0
+            if (g in onlyWeak.indices && onlyWeak[g]) {
+                add(groups[g].sum, faces[i].emb)
+                groups[g].n++
             }
         }
 
@@ -177,7 +179,7 @@ class PeopleClusterer(private val cfg: Config = Config()) {
             // keep the older (input) cluster, then the bigger one
             var keep = q.a
             var drop = q.b
-            if ((drop < clusters.size && keep >= clusters.size) || (drop < clusters.size == keep < clusters.size && gb.n > ga.n)) {
+            if ((drop < clusters.size && keep >= clusters.size) || ((drop < clusters.size) == (keep < clusters.size) && gb.n > ga.n)) {
                 keep = q.b
                 drop = q.a
                 val t = ga

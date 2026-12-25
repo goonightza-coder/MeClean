@@ -8,6 +8,7 @@ import com.meclean.app.ai.TfliteImageEmbedder
 import com.meclean.app.data.Reminder
 import com.meclean.app.data.ScanRepository
 import com.meclean.app.data.SettingsStore
+import com.meclean.app.face.PeopleRepository
 import com.meclean.app.model.Category
 import com.meclean.app.model.CategoryScanner
 import com.meclean.app.model.ImageEmbedder
@@ -27,6 +28,7 @@ class MeCleanApp : Application(), ImageLoaderFactory {
     val trash: TrashStore by lazy { TrashManager(this) }
     val fileTrash: FileTrash by lazy { FileTrash(this) }
     val scanRepo: ScanRepository by lazy { ScanRepository(this) }
+    val people: PeopleRepository by lazy { PeopleRepository(this) }
 
     fun newScanner(): ImageScanner = DuplicateEngine(this, embedder)
 

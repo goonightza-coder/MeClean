@@ -74,6 +74,7 @@ import com.meclean.app.ui.Permissions
 import com.meclean.app.ui.NoteBox
 import com.meclean.app.ui.GlassCard
 import com.meclean.app.ui.MainViewModel
+import com.meclean.app.ui.PeopleViewModel
 import com.meclean.app.ui.OutlineButton
 import com.meclean.app.ui.PrimaryButton
 import com.meclean.app.ui.TabScaffold
@@ -241,7 +242,7 @@ private fun toggleRule(cur: List<String>, rule: String): List<String> {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SettingsScreen(vm: MainViewModel, onTab: (String) -> Unit) {
+fun SettingsScreen(vm: MainViewModel, people: PeopleViewModel, onTab: (String) -> Unit) {
     val s by vm.settings.collectAsStateWithLifecycle()
     val buckets by vm.buckets.collectAsStateWithLifecycle()
     val aiAvailable by vm.aiAvailable.collectAsStateWithLifecycle()
@@ -332,9 +333,10 @@ fun SettingsScreen(vm: MainViewModel, onTab: (String) -> Unit) {
             }
 
             DocumentsSection(vm, s)
+            PeopleSection(people)
             MemorySection(vm)
             Text(
-                "MeClean 1.6 · ทำงานในเครื่อง ไม่อัปโหลดรูป",
+                "MeClean 1.7 · ทำงานในเครื่อง ไม่อัปโหลดรูป",
                 color = p.muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 4.dp),
             )
         }
@@ -446,6 +448,36 @@ private fun DocumentsSection(vm: MainViewModel, s: com.meclean.app.data.UiSettin
             sub = "ไฟล์ซ่อนส่วนใหญ่เป็นแคชของแอป เปิดเมื่อจำเป็นเท่านั้น",
             checked = s.includeHidden,
             onChange = { on -> vm.updateSettings { st -> st.copy(includeHidden = on) } },
+        )
+    }
+}
+
+@Composable
+private fun PeopleSection(vm: PeopleViewModel) {
+    val p = LocalPalette.current
+    val on by vm.enabled.collectAsStateWithLifecycle()
+    val data by vm.data.collectAsStateWithLifecycle()
+    var confirm by remember { mutableStateOf(false) }
+    SectionTitle("คนในรูป")
+    GlassCard(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                Text("ข้อมูลใบหน้า", color = p.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    if (on) "${data.people.size} คน · เก็บในเครื่องเท่านั้น" else "ปิดอยู่ · ไม่มีข้อมูลใบหน้าในแอป",
+                    color = p.muted, fontSize = 12.sp,
+                )
+            }
+            SmallAction("ปิดและลบ", onClick = { confirm = true }, enabled = on)
+        }
+    }
+    if (confirm) {
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("ปิดและลบข้อมูลใบหน้า?") },
+            text = { Text("ลบใบหน้า ชื่อ และคำตอบที่เคยยืนยันทั้งหมดออกจากแอป รูปของคุณไม่หาย ถ้าเปิดใช้อีกครั้งต้องสแกนใหม่ทั้งหมด") },
+            confirmButton = { TextButton(onClick = { confirm = false; vm.wipe() }) { Text("ปิดและลบ") } },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("ยกเลิก") } },
         )
     }
 }

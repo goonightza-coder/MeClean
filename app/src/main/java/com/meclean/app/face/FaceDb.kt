@@ -1,0 +1,230 @@
+package com.meclean.app.face
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+/** A face as stored. Box values are parts (0..1) of the upright picture. */
+class FaceRow(
+    val id: Long,
+    val photo: Long,
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val quality: Float,
+    val clear: Boolean,
+    /** 0 = unsure. */
+    val cluster: Long,
+)
+
+class PersonRow(
+    val id: Long,
+    val name: String?,
+    /** Named or judged by the user: two such people are never joined without asking. */
+    val fixed: Boolean,
+    /** "คนที่ N", given when the person is first shown. 0 = not shown yet. */
+    val number: Int,
+)
+
+class QuestionRow(val a: Long, val b: Long, val score: Float)
+
+/** Everything the face feature knows. App-private, not backed up, removed by [wipe]. */
+class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NAME, null, 1) {
+    init {
+        setWriteAheadLoggingEnabled(true)
+    }
+
+    override fun onConfigure(db: SQLiteDatabase) {
+        // deleted face data is overwritten, not just unlinked
+        db.rawQuery("PRAGMA secure_delete=ON", null).use { it.moveToFirst() }
+    }
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE photo(id INTEGER PRIMARY KEY NOT NULL, modified INTEGER NOT NULL, size INTEGER NOT NULL)")
+        db.execSQL(
+            "CREATE TABLE face(id INTEGER PRIMARY KEY AUTOINCREMENT, photo INTEGER NOT NULL, l REAL, t REAL, r REAL, b REAL, " +
+                "quality REAL NOT NULL, clear INTEGER NOT NULL, emb BLOB NOT NULL, cluster INTEGER NOT NULL DEFAULT 0)"
+        )
+        db.execSQL("CREATE INDEX face_photo ON face(photo)")
+        db.execSQL("CREATE TABLE cluster(id INTEGER PRIMARY KEY AUTOINCREMENT, person INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE person(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, fixed INTEGER NOT NULL DEFAULT 0, number INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE TABLE apart(a INTEGER NOT NULL, b INTEGER NOT NULL, PRIMARY KEY(a, b))")
+        db.execSQL("CREATE TABLE question(a INTEGER NOT NULL, b INTEGER NOT NULL, score REAL NOT NULL, PRIMARY KEY(a, b))")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+
+    /** photo id -> (modified, size) it was read at. */
+    fun photos(): HashMap<Long, Pair<Long, Long>> {
+        val out = HashMap<Long, Pair<Long, Long>>()
+        readableDatabase.rawQuery("SELECT id, modified, size FROM photo", null).use { c ->
+            while (c.moveToNext()) out[c.getLong(0)] = c.getLong(1) to c.getLong(2)
+        }
+        return out
+    }
+
+    fun faces(): List<FaceRow> {
+        val out = ArrayList<FaceRow>()
+        readableDatabase.rawQuery("SELECT id, photo, l, t, r, b, quality, clear, cluster FROM face ORDER BY id", null).use { c ->
+            while (c.moveToNext()) out.add(
+                FaceRow(
+                    c.getLong(0), c.getLong(1), c.getFloat(2), c.getFloat(3), c.getFloat(4), c.getFloat(5),
+                    c.getFloat(6), c.getInt(7) != 0, c.getLong(8),
+                )
+            )
+        }
+        return out
+    }
+
+    /** Face id -> embedding, read in pages (one row per face would not fit one cursor window anyway). */
+    fun embeddings(): HashMap<Long, FloatArray> {
+        val out = HashMap<Long, FloatArray>()
+        var last = 0L
+        while (true) {
+            var n = 0
+            readableDatabase.rawQuery("SELECT id, emb FROM face WHERE id > ? ORDER BY id LIMIT 1000", arrayOf(last.toString())).use { c ->
+                while (c.moveToNext()) {
+                    n++
+                    last = c.getLong(0)
+                    val b = ByteBuffer.wrap(c.getBlob(1)).order(ByteOrder.LITTLE_ENDIAN)
+                    if (b.remaining() == FaceNets.DIM * 4) out[last] = FloatArray(FaceNets.DIM) { b.float }
+                }
+            }
+            if (n == 0) return out
+        }
+    }
+
+    /** cluster id -> person id. */
+    fun clusters(): HashMap<Long, Long> {
+        val out = HashMap<Long, Long>()
+        readableDatabase.rawQuery("SELECT id, person FROM cluster", null).use { c -> while (c.moveToNext()) out[c.getLong(0)] = c.getLong(1) }
+        return out
+    }
+
+    fun persons(): List<PersonRow> {
+        val out = ArrayList<PersonRow>()
+        readableDatabase.rawQuery("SELECT id, name, fixed, number FROM person ORDER BY id", null).use { c ->
+            while (c.moveToNext()) out.add(PersonRow(c.getLong(0), if (c.isNull(1)) null else c.getString(1), c.getInt(2) != 0, c.getInt(3)))
+        }
+        return out
+    }
+
+    fun apart(): List<Pair<Long, Long>> {
+        val out = ArrayList<Pair<Long, Long>>()
+        readableDatabase.rawQuery("SELECT a, b FROM apart", null).use { c -> while (c.moveToNext()) out.add(c.getLong(0) to c.getLong(1)) }
+        return out
+    }
+
+    fun questions(): List<QuestionRow> {
+        val out = ArrayList<QuestionRow>()
+        readableDatabase.rawQuery("SELECT a, b, score FROM question ORDER BY score DESC", null).use { c ->
+            while (c.moveToNext()) out.add(QuestionRow(c.getLong(0), c.getLong(1), c.getFloat(2)))
+        }
+        return out
+    }
+
+    class NewFace(val box: FaceBox, val width: Int, val height: Int, val quality: Float, val clear: Boolean, val emb: FloatArray)
+
+    /** Replaces what is known about [photo]; an empty list remembers "no faces in it". */
+    fun putPhoto(photo: Long, modified: Long, size: Long, faces: List<NewFace>) = tx { db ->
+        db.delete("face", "photo=?", arrayOf(photo.toString()))
+        db.insertWithOnConflict("photo", null, ContentValues().apply {
+            put("id", photo)
+            put("modified", modified)
+            put("size", size)
+        }, SQLiteDatabase.CONFLICT_REPLACE)
+        for (f in faces) db.insertOrThrow("face", null, ContentValues().apply {
+            put("photo", photo)
+            put("l", f.box.left / f.width)
+            put("t", f.box.top / f.height)
+            put("r", f.box.right / f.width)
+            put("b", f.box.bottom / f.height)
+            put("quality", f.quality)
+            put("clear", if (f.clear) 1 else 0)
+            put("emb", ByteBuffer.allocate(f.emb.size * 4).order(ByteOrder.LITTLE_ENDIAN).also { b -> f.emb.forEach { b.putFloat(it) } }.array())
+        })
+    }
+
+    fun forgetPhotos(ids: Collection<Long>) = tx { db ->
+        for (part in ids.chunked(500)) {
+            val list = part.joinToString(",")
+            db.execSQL("DELETE FROM face WHERE photo IN ($list)")
+            db.execSQL("DELETE FROM photo WHERE id IN ($list)")
+        }
+    }
+
+    fun newPerson(db: SQLiteDatabase, fixed: Boolean): Long =
+        db.insertOrThrow("person", null, ContentValues().apply { put("fixed", if (fixed) 1 else 0) })
+
+    fun newCluster(db: SQLiteDatabase, person: Long): Long =
+        db.insertOrThrow("cluster", null, ContentValues().apply { put("person", person) })
+
+    fun setCluster(db: SQLiteDatabase, faces: Collection<Long>, cluster: Long) {
+        for (part in faces.chunked(500)) db.execSQL("UPDATE face SET cluster=$cluster WHERE id IN (${part.joinToString(",")})")
+    }
+
+    fun setApart(db: SQLiteDatabase, a: Long, b: Long) {
+        if (a == b) return
+        db.execSQL("INSERT OR IGNORE INTO apart(a, b) VALUES(${minOf(a, b)}, ${maxOf(a, b)})")
+        db.execSQL("DELETE FROM question WHERE a=${minOf(a, b)} AND b=${maxOf(a, b)}")
+    }
+
+    /** Person [from] becomes [into]: groups, "not the same" answers and open questions move along. */
+    fun mergePersons(db: SQLiteDatabase, from: Long, into: Long) {
+        if (from == into) return
+        db.execSQL("UPDATE cluster SET person=$into WHERE person=$from")
+        val others = ArrayList<Long>()
+        db.rawQuery("SELECT a, b FROM apart WHERE a=$from OR b=$from", null).use { c ->
+            while (c.moveToNext()) others.add(if (c.getLong(0) == from) c.getLong(1) else c.getLong(0))
+        }
+        db.execSQL("DELETE FROM apart WHERE a=$from OR b=$from")
+        for (o in others) setApart(db, into, o)
+        val asked = ArrayList<Pair<Long, Float>>()
+        db.rawQuery("SELECT a, b, score FROM question WHERE a=$from OR b=$from", null).use { c ->
+            while (c.moveToNext()) asked.add((if (c.getLong(0) == from) c.getLong(1) else c.getLong(0)) to c.getFloat(2))
+        }
+        db.execSQL("DELETE FROM question WHERE a=$from OR b=$from")
+        for ((o, s) in asked) if (o != into) putQuestion(db, into, o, s)
+        db.execSQL("DELETE FROM person WHERE id=$from")
+    }
+
+    fun putQuestion(db: SQLiteDatabase, a: Long, b: Long, score: Float) {
+        db.execSQL(
+            "INSERT OR IGNORE INTO question(a, b, score) SELECT ${minOf(a, b)}, ${maxOf(a, b)}, $score " +
+                "WHERE NOT EXISTS (SELECT 1 FROM apart WHERE a=${minOf(a, b)} AND b=${maxOf(a, b)})"
+        )
+    }
+
+    /** Groups without faces and people without groups (never a named one) disappear. */
+    fun tidy(db: SQLiteDatabase) {
+        db.execSQL("DELETE FROM cluster WHERE id NOT IN (SELECT DISTINCT cluster FROM face)")
+        db.execSQL("DELETE FROM person WHERE name IS NULL AND id NOT IN (SELECT person FROM cluster)")
+        db.execSQL("DELETE FROM apart WHERE a NOT IN (SELECT id FROM person) OR b NOT IN (SELECT id FROM person)")
+        db.execSQL("DELETE FROM question WHERE a NOT IN (SELECT person FROM cluster) OR b NOT IN (SELECT person FROM cluster)")
+    }
+
+    fun <T> tx(block: (SQLiteDatabase) -> T): T {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val r = block(db)
+            db.setTransactionSuccessful()
+            return r
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    companion object {
+        private const val NAME = "people.db"
+
+        /** Deletes the file and its journals. Every [FaceDb] must be closed before. */
+        fun wipe(context: Context) {
+            context.deleteDatabase(NAME)
+        }
+    }
+}
