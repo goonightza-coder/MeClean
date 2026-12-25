@@ -757,7 +757,8 @@ fun GuessPeopleScreen(vm: PeopleViewModel, person: Long, onBack: () -> Unit) {
     val who = data.people.firstOrNull { it.id == person }
     var sent by remember { mutableStateOf(false) }
     // the person was joined to another one, or somebody else got all these faces
-    LaunchedEffect(data) { if (ids != null && data.loaded && (who == null || faces.isEmpty())) onBack() }
+    val ready = ids != null // of this composition, like [faces]
+    LaunchedEffect(data, ready) { if (ready && data.loaded && (who == null || faces.isEmpty())) onBack() }
     ScreenBackground {
         val p = LocalPalette.current
         if (who == null || ids == null) return@ScreenBackground

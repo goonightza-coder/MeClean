@@ -149,7 +149,8 @@ for name in ("จับกลุ่มได้", "เจอครั้งเ�
         tap(name, 4); show("pick " + str(len(name))); bounds("pick")
         if any("เลือกทั้งกลุ่ม" in a for a, _ in texts()): tap("เลือกทั้งกลุ่ม", 2)
         else: [sh(f"adb shell input tap {x} 420") for x in (150, 400, 660)]; time.sleep(1)
-        show("picked"); sh("adb shell input swipe 150 420 150 420 900"); time.sleep(4); print("long press shows:", sh("adb shell dumpsys activity activities | grep -m1 topResumed")); back()
+        show("picked"); y = 600 if name == "จับกลุ่มได้" else 420; sh(f"adb shell input swipe 150 {y} 150 {y} 900"); time.sleep(4); top = sh("adb shell dumpsys activity activities | grep -m1 topResumed"); print("long press shows:", top)
+        if "meclean" not in top: back()
         show("picked still")
         if tap("หน้านี้คือใคร", 4):
             show("who"); bounds("who")
