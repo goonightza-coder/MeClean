@@ -444,7 +444,7 @@ class PeopleRepository(private val app: MeCleanApp) {
             }
             val byPerson = HashMap<Long, ArrayList<FaceRow>>()
             for (f in faces) byPerson.getOrPut(personOf[f.cluster] ?: 0L) { ArrayList() }.add(f)
-            shownFaces = byPerson.mapValues { (_, f) -> f.map { it.id } }
+            val shownNow = byPerson.mapValues { (_, f) -> f.map { it.id } }
             val people = ArrayList<Person>()
             for ((id, fs) in byPerson) {
                 val p = rows[id] ?: continue
@@ -477,6 +477,7 @@ class PeopleRepository(private val app: MeCleanApp) {
                 waiting = images.count { known[it.id] != (it.dateModifiedSec to it.sizeBytes) },
             )
             synchronized(answered) {
+                shownFaces = shownNow
                 // what was answered while this was being read must not come back
                 _data.value = if (!_enabled.value) PeopleData(loaded = true) else fresh.copy(
                     questions = fresh.questions.filterNot { pair(it.a.id, it.b.id) in answered },
@@ -594,12 +595,13 @@ class PeopleRepository(private val app: MeCleanApp) {
 
     fun different(a: Long, b: Long) {
         val last = answer(a, b)
+        val seen = shownFaces // what the answer is about, not what a sort made of it since
         change(sortAgain = last, undo = { answered.remove(pair(a, b)) }) { d ->
             val x = db.resolve(d, a)
             var y = db.resolve(d, b)
             if (x == y) { // joined by the sorting a moment earlier: take out the faces the user saw
                 val now = db.clusters()
-                val faces = shownFaces[b].orEmpty().toHashSet()
+                val faces = seen[if (b == x) a else b].orEmpty().toHashSet() // of the one who was joined
                 val out = db.faces().filter { it.id in faces && now[it.cluster] == x }.map { it.id }
                 if (out.isEmpty()) return@change
                 y = db.newPerson(d, false)

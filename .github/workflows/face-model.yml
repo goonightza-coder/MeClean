@@ -54,7 +54,9 @@ jobs:
           PYTHONPATH=tools/face python tools/face/hard.py /tmp/hard /tmp/set /tmp/hard 2>&1 | grep -v "^20\|^E0000\|^WARNING\|^To enable\|^INFO"
       - name: Cluster
         run: |
-          kotlinc app/src/main/java/com/meclean/app/face/PeopleClusterer.kt tools/face/Measure.kt tools/face/MeasureHard.kt tools/face/Old17.kt -include-runtime -d /tmp/m.jar 2>&1 | grep -v warning || true
+          git fetch -q --depth 1 origin tag v1.7
+          git show v1.7:app/src/main/java/com/meclean/app/face/PeopleClusterer.kt | sed 's/^package com.meclean.app.face/package old17/' > /tmp/Old17.kt
+          kotlinc app/src/main/java/com/meclean/app/face/PeopleClusterer.kt tools/face/Measure.kt tools/face/MeasureHard.kt /tmp/Old17.kt -include-runtime -d /tmp/m.jar 2>&1 | grep -v warning || true
           java -Xmx4g -cp /tmp/m.jar MeasureHardKt /tmp/hard /tmp/emb
       - uses: actions/setup-java@v4
         with: {distribution: temurin, java-version: "17"}
@@ -64,7 +66,7 @@ jobs:
         run: |
           yes | "$ANDROID_HOME"/cmdline-tools/latest/bin/sdkmanager "platforms;android-35" "build-tools;35.0.0" > /dev/null || true
           bash scripts/fetch-model.sh > /dev/null || true
-          git fetch -q --depth 1 origin tag v1.7 && git worktree add -q /tmp/old v1.7 && cp app/src/main/assets/mobilenet_v3_small.tflite /tmp/old/app/src/main/assets/ || true
+          git worktree add -q /tmp/old v1.7 && cp app/src/main/assets/mobilenet_v3_small.tflite /tmp/old/app/src/main/assets/ || true
           for d in . /tmp/old; do (cd $d && gradle assembleRelease -Pemulator --no-daemon -q 2>&1 | grep -E "^e:|FAILED|rror" || true; ls -la app/build/outputs/apk/release); done
           keytool -genkeypair -keystore /tmp/test.jks -storepass android -keypass android -alias t -keyalg RSA -validity 100 -dname CN=test
           BT="$ANDROID_HOME/build-tools/35.0.0"
