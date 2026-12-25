@@ -31,12 +31,16 @@ class PeopleClusterer(private val cfg: Config = Config()) {
     data class Config(
         /** Average similarity needed to join two groups. */
         val join: Float = 0.40f,
+        /** Two groups that never meet in time must be this much more alike. */
+        val far: Float = 0f,
         /** From here up to [join] the user is asked. */
         val ask: Float = 0.26f,
         /** Weight of "nobody else is as alike" when choosing the best questions. */
         val askMargin: Float = 1f,
         /** How much of the common part is taken off (0..1). */
         val common: Float = 0.7f,
+        /** ... in an album of many more people than this; less in a small one. */
+        val few: Int = 20,
         /** Faces taken within this many days are compared with each other. */
         val window: Int = 550,
         /** A weak face is assigned when it is at least this similar to the person ... */
@@ -136,17 +140,20 @@ class PeopleClusterer(private val cfg: Config = Config()) {
      * meet in time, of the faces closest in time.
      */
     private fun score(a: Group, b: Group): Float {
-        if (a.period.size == 1 && b.period.size == 1) return dot(a.sum[0], b.sum[0]) / (a.count[0].toFloat() * b.count[0])
+        if (a.period.size == 1 && b.period.size == 1) {
+            return dot(a.sum[0], b.sum[0]) / (a.count[0].toFloat() * b.count[0]) - if (apartBy(a.period[0], b.period[0]) > reach) cfg.far else 0f
+        }
         var least = Int.MAX_VALUE
         for (x in a.period) for (y in b.period) least = min(least, apartBy(x, y))
         val limit = max(least, reach)
+        val less = if (least > reach) cfg.far else 0f
         var s = 0f
         var pairs = 0f
         for (i in a.period.indices) for (j in b.period.indices) if (apartBy(a.period[i], b.period[j]) <= limit) {
             s += dot(a.sum[i], b.sum[j])
             pairs += a.count[i].toFloat() * b.count[j]
         }
-        return s / pairs
+        return s / pairs - less
     }
 
     private fun apartBy(x: Int, y: Int) = if (x == UNKNOWN || y == UNKNOWN) 0 else kotlin.math.abs(x - y)
@@ -443,7 +450,7 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         if (cfg.common == 0f || clear.size < 2) return same
         val step = (clear.size + SAMPLE - 1) / SAMPLE // a sample is enough for an average
         val some = clear.indices.filter { it % step == 0 }.map { Face(faces[clear[it]].photo, faces[clear[it]].emb, true) }
-        val strict = PeopleClusterer(cfg.copy(join = STRICT, ask = STRICT, common = 0f, window = 0))
+        val strict = PeopleClusterer(cfg.copy(join = STRICT, ask = STRICT, common = 0f, window = 0, far = 0f))
             .run(some, emptyList(), emptyList(), emptyList(), isCancelled)
         val dim = some[0].emb.size
         val groups = strict.clusterSource.size
@@ -452,7 +459,7 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         val middle = FloatArray(dim)
         for (s in sums) if (normalize(s)) for (d in 0 until dim) middle[d] += s[d]
         // an album of a few people has no "everybody" yet: taking their middle off would take them off
-        val part = cfg.common / (groups + FEW)
+        val part = cfg.common / (groups + cfg.few)
         for (d in 0 until dim) middle[d] *= part
         for (i in faces.indices) {
             val v = FloatArray(dim) { same[i][it] - middle[it] }
@@ -542,7 +549,6 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         /** Faces this similar are the same person in any album. */
         private const val STRICT = 0.60f
         private const val SAMPLE = 6000
-        private const val FEW = 20
 
         /** Scales [v] to length 1 in place; false when it has no direction. */
         fun normalize(v: FloatArray): Boolean {

@@ -125,7 +125,13 @@ fun main(args: Array<String>) {
     fun sweep(tag: String, cfgs: List<Pair<String, Config>>) { println("########## $tag"); for ((c, x) in cfgs) show(c, quick.map { judge(tests[it]!!, sorter(x)) }) }
     fun sweepAsk(tag: String, cfgs: List<Pair<String, Config>>) { println("########## $tag"); for ((c, x) in cfgs) show(c, quick.map { answered(tests[it]!!, x, 2, 10) }) }
     val b = Config()
-    sweep("common x join", listOf(0.6f, 0.7f, 0.8f, 0.9f).flatMap { c -> listOf(0.34f, 0.36f, 0.38f, 0.40f, 0.42f, 0.44f).map { j -> "common $c join $j" to b.copy(common = c, join = j) } })
-    sweepAsk("after 2 x 10 answers", listOf(0.6f, 0.7f, 0.8f).flatMap { c -> listOf(0.36f, 0.40f, 0.44f, 0.48f).map { j -> "common $c join $j" to b.copy(common = c, join = j) } })
-    sweepAsk("questions, 2 x 10 answers", listOf(0.20f, 0.24f, 0.28f, 0.32f).flatMap { a -> listOf(0f, 0.5f, 1f, 2f).map { m -> "ask $a margin $m" to b.copy(ask = a, askMargin = m) } })
+    sweep("far", listOf(0f, 0.03f, 0.06f, 0.09f, 0.12f).flatMap { f -> listOf(0.38f, 0.40f, 0.42f).map { j -> "far $f join $j" to b.copy(far = f, join = j) } })
+    sweepAsk("far, 2 x 10 answers", listOf(0f, 0.03f, 0.06f, 0.09f, 0.12f).flatMap { f -> listOf(0.38f, 0.40f, 0.42f).map { j -> "far $f join $j" to b.copy(far = f, join = j) } })
+    sweep("few", listOf(0, 5, 10, 20, 40).map { f -> "few $f" to b.copy(few = f) })
+    println("########## first questions in a big album")
+    for (m in listOf(0f, 0.5f, 1f, 2f)) line("margin $m", judge(tests["everyone in LFW"]!!, sorter(b.copy(askMargin = m))))
+    println("########## time of a big album")
+    for (n in listOf(5000, 20000, 40000)) { val r = java.util.Random(1); fun u() = FloatArray(128) { r.nextGaussian().toFloat() }.also { PeopleClusterer.normalize(it) }
+        val c = List(300) { u() }; val f = List(n) { val k = if (r.nextInt(4) == 0) u() else c[r.nextInt(300)]; F(0, (it / 2).toLong(), 12000 + r.nextInt(3600), true, FloatArray(128) { d -> k[d] + r.nextGaussian().toFloat() * 0.07f }.also { PeopleClusterer.normalize(it) }) }
+        val t = System.nanoTime(); sorter(b)(f); println("$n faces ${(System.nanoTime() - t) / 1000000} ms") }
 }
