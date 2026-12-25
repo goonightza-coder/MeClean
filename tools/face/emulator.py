@@ -135,6 +135,12 @@ for f in new: sh(f"adb push '{f}' /sdcard/Pictures/album/"); truth[os.path.basen
 sh("adb shell content call --method scan_volume --uri content://media --arg external_primary"); time.sleep(5)
 back(); tap("คนในรูป", 20); show("after 6 new photos"); judge("after 6 new photos")
 
+# stop at once, before the first photo
+sh("adb shell am force-stop com.meclean.app"); sql("DELETE FROM photo;"); sh(MAIN); time.sleep(5); tap("คนในรูป", 0.1)
+b = [900, 520]  # where "stop" is; tapped blindly because reading the screen takes seconds
+for _ in range(6): sh(f"adb shell input tap {b[0]} {b[1]}")
+time.sleep(5); show("stopped at once")
+
 # stop in the middle, start again, close the app while it runs
 sh("adb shell am force-stop com.meclean.app"); sql("DELETE FROM photo;"); sh(MAIN); time.sleep(5); tap("คนในรูป", 5); show("everything again")
 tap("หยุด", 0.3); show("stopped"); time.sleep(4); show("stopped 2"); tap("ยังไม่ได้ตรวจ", 3); show("going on"); sh("adb shell input keyevent 3"); time.sleep(5)

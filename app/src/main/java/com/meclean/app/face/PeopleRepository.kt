@@ -150,11 +150,11 @@ class PeopleRepository(private val app: MeCleanApp) {
         val previous = job
         val me = runs.incrementAndGet()
         job = scope.launch {
-            previous?.join() // a stopped scan may still be sorting
-            wipeJob?.join()
-            endSort()
-            if (runs.get() == me) _progress.value = PeopleProgress(PeoplePhase.WAITING, startedMs = System.currentTimeMillis())
             try {
+                previous?.join() // a stopped scan may still be sorting
+                wipeJob?.join()
+                endSort()
+                if (runs.get() == me) _progress.value = PeopleProgress(PeoplePhase.WAITING, startedMs = System.currentTimeMillis())
                 findFaces()
                 if (unsorted) group()
                 reload()
@@ -177,6 +177,8 @@ class PeopleRepository(private val app: MeCleanApp) {
                 reload()
             }
         }
+        // stopped before it even began: the screen must not wait for ever
+        job?.invokeOnCompletion { if (runs.get() == me) _progress.update { if (it.running) it.copy(phase = PeoplePhase.STOPPED) else it } }
     }
 
     fun stop() {
@@ -519,7 +521,7 @@ class PeopleRepository(private val app: MeCleanApp) {
     }
 
     /** Ends a sort of [sortLater]; what it had not saved is done by the caller. */
-    private suspend fun endSort() {
+    private suspend fun endSort() = withContext(NonCancellable) {
         sortStop = true
         sortJob?.cancel()
         sortJob?.join()
@@ -572,6 +574,7 @@ class PeopleRepository(private val app: MeCleanApp) {
         val who = db.resolve(d, person)
         for (f in db.faces()) {
             if (f.photo !in photos || personOf[f.cluster] != who) continue
+            synchronized(answered) { assigned.remove(f.id) } // may be listed as unsure again
             val p = db.newPerson(d, false)
             db.setCluster(d, listOf(f.id), db.newCluster(d, p))
             db.setApart(d, p, who)
