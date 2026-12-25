@@ -138,11 +138,17 @@ sh("adb shell am force-stop com.meclean.app"); time.sleep(1)
 sql("UPDATE face SET clear=0, cluster=0, held=0 WHERE id%3=0;"); sql("UPDATE face SET emb=(SELECT emb FROM face b WHERE b.photo<>face.photo AND b.id%3=1 ORDER BY b.id*7919%1000 LIMIT 1) WHERE id%30=0;")
 sh("adb shell \"sed -i 's/name=.unsorted. value=.false./name=\\\"unsorted\\\" value=\\\"true\\\"/' /data/data/com.meclean.app/shared_prefs/meclean_people.xml\""); print(sh("adb shell cat /data/data/com.meclean.app/shared_prefs/meclean_people.xml"))
 sh(MAIN); time.sleep(4); tap("คนในรูป", 12); judge("a third made weak, sorted again"); left("weak ones")
+# seven right guesses for person 3 and one wrong one, put in by hand
+sh("adb shell am force-stop com.meclean.app"); time.sleep(1)
+P3 = "(SELECT id FROM person WHERE number=3)"
+sql(f"UPDATE face SET cluster=0, held=0, clear=0, likely=0.4, guess={P3} WHERE id IN (SELECT f.id FROM face f JOIN cluster c ON c.id=f.cluster WHERE c.person={P3} ORDER BY f.id LIMIT 7);")
+sql(f"UPDATE face SET cluster=0, held=0, likely=0.45, guess={P3} WHERE id=(SELECT MIN(f.id) FROM face f JOIN cluster c ON c.id=f.cluster JOIN person p ON p.id=c.person WHERE p.number=2);")
+sh(MAIN); time.sleep(4); tap("คนในรูป", 5)
 for _ in range(3): sh("adb shell input swipe 500 1800 500 300 300")
 time.sleep(2); tap("ยังไม่แน่ใจ", 5); show("unsure"); bounds("unsure")
 for who in range(2):
     if tap("ตรวจ", 4):
-        show("probably"); bounds("probably"); sh("adb shell input tap 150 420"); time.sleep(1); show("one taken out"); tap("^ใช่", 1); show("confirmed"); time.sleep(8); judge("after a pile was confirmed"); left("confirmed")
+        show("probably"); bounds("probably"); sh("adb shell input tap 150 420"); time.sleep(1); show("one taken out"); tap("^ใช่" if any(a.startswith("ใช่") for a, _ in texts()) else "สักหน้า", 1); show("confirmed"); time.sleep(8); judge("after a pile was confirmed"); left("confirmed")
 show("unsure again"); print("text of piles:", [a for a, _ in texts()])
 for name in ("จับกลุ่มได้", "เจอครั้งเดียว", "เล็กหรือเบลอมาก"):
     if any(name in a for a, _ in texts()):
