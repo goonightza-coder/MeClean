@@ -37,10 +37,14 @@ jobs:
           fetch_lfw_people(data_home="/tmp/lfw", funneled=False, min_faces_per_person=60, resize=0.1)
           P
           find /tmp/lfw -maxdepth 2
+      - uses: actions/cache@v4
+        id: emb
+        with: {path: /tmp/emb, key: "emb-${{ hashFiles('tools/face/evaluate.py', 'tools/face/convert.py') }}"}
       - name: Evaluate
-        run: python tools/face/evaluate.py /tmp/out /tmp/lfw/lfw_home/lfw /tmp/out 2>&1 | grep -v "^20\|^E0000\|^WARNING\|^To enable"
+        if: steps.emb.outputs.cache-hit != 'true'
+        run: mkdir -p /tmp/emb && python tools/face/evaluate.py /tmp/out /tmp/lfw/lfw_home/lfw /tmp/emb 2>&1 | grep -v "^20\|^E0000\|^WARNING\|^To enable"
       - name: Cluster
         run: |
           kotlinc -version
-          kotlinc app/src/main/java/com/meclean/app/face/PeopleClusterer.kt tools/face/Measure.kt -include-runtime -d /tmp/m.jar 2>&1 | grep -v warning
-          java -Xmx4g -cp /tmp/m.jar MeasureKt /tmp/out
+          kotlinc app/src/main/java/com/meclean/app/face/PeopleClusterer.kt tools/face/Measure.kt -include-runtime -d /tmp/m.jar 2>&1 | grep -v warning || true
+          java -Xmx4g -cp /tmp/m.jar MeasureKt /tmp/emb

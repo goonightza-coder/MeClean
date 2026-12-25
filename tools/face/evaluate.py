@@ -43,7 +43,7 @@ def similarity(src, dst):
     return np.hstack([m, t[:, None]]).astype(np.float32)
 
 yn = Net(f"{models}/face_yunet.tflite")
-sf = {k: Net(f"{models}/face_sface{k}.tflite") for k in ("", "_dyn") if os.path.exists(f"{models}/face_sface{k}.tflite")}
+sf = {k: Net(f"{models}/face_sface{k}.tflite") for k in ("",) if os.path.exists(f"{models}/face_sface{k}.tflite")}
 def norm(v): return v / np.linalg.norm(v)
 def embed(net, crop_bgr, flip=True):
     rgb = crop_bgr[:, :, ::-1]
@@ -106,6 +106,15 @@ for px in (64, 48, 40, 32, 24, 16): degrade(f"face crop {px}px", low(px))
 for k in (5, 9, 13, 19): degrade(f"blur {k}", lambda c, k=k: cv2.GaussianBlur(c, (k, k), 0))
 degrade("eyes covered", lambda c: cv2.rectangle(c.copy(), (22, 40), (90, 62), (20, 20, 20), -1))
 degrade("mask", lambda c: cv2.rectangle(c.copy(), (22, 66), (90, 111), (230, 230, 230), -1))
-for name, E in (("one", E1), ("flip", E2)):
+H, hn = [], []
+for c in crops:  # what a busy album adds: far away or shaken faces
+    r = rng.random()
+    d = low(int(rng.integers(12, 30)))(c) if r < 0.6 else cv2.GaussianBlur(c, (0, 0), float(rng.uniform(2.5, 5)))
+    e, n = embed(sf[""], d); H.append(e); hn.append(n)
+H, hn = np.array(H, np.float32), np.array(hn)
+def look(tag, m): print(f"  {tag}: {m.mean()*100:.0f}% of hard, {np.mean(nrm >= float(tag))*100:.1f}% of normal; hard to own person sim {np.mean([(H[a]@E2[b]) for a,b in G[:4000] if m[a]]):.3f}")
+for L in (10, 10.4, 10.8, 11.2, 11.6): look(f"{L}", hn >= L)
+nrm.astype("<f4").tofile(f"{out}/len.bin"); hn.astype("<f4").tofile(f"{out}/hardlen.bin")
+for name, E in (("one", E1), ("flip", E2), ("hard", H)):
     with open(f"{out}/{name}.bin", "wb") as fo:
         np.array([len(E), E.shape[1]], "<i4").tofile(fo); lab.astype("<i4").tofile(fo); E.astype("<f4").tofile(fo)
