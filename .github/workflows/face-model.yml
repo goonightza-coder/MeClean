@@ -20,3 +20,17 @@ jobs:
           echo "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79  models/face_recognition_sface/face_recognition_sface_2021dec.onnx" | sha256sum -c
       - name: Convert
         run: python tools/face/convert.py /tmp/zoo /tmp/out && ls -la /tmp/out
+      - name: LFW
+        run: |
+          python - <<'P'
+          from sklearn.datasets import fetch_lfw_people
+          fetch_lfw_people(data_home="/tmp/lfw", funneled=False, min_faces_per_person=60, resize=0.1)
+          P
+          find /tmp/lfw -maxdepth 2
+      - name: Evaluate
+        run: python tools/face/evaluate.py /tmp/out /tmp/lfw/lfw_home/lfw /tmp/out 2>&1 | grep -v "^20\|^E0000\|^WARNING\|^To enable"
+      - name: Cluster
+        run: |
+          kotlinc -version
+          kotlinc app/src/main/java/com/meclean/app/face/PeopleClusterer.kt tools/face/Measure.kt -include-runtime -d /tmp/m.jar 2>&1 | grep -v warning
+          java -Xmx4g -cp /tmp/m.jar MeasureKt /tmp/out

@@ -13,6 +13,9 @@ MODELS = {
     "face_sface": f"{src}/models/face_recognition_sface/face_recognition_sface_2021dec.onnx",
 }
 rng = np.random.default_rng(1)
+# onnx2tf wants its sample pictures; any picture-like array will do (used only for its own checks)
+os.makedirs("/tmp/work", exist_ok=True); os.chdir("/tmp/work")
+np.save("calibration_image_sample_data_20x128x128x3_float32.npy", rng.random((20, 128, 128, 3), dtype=np.float32))
 
 def run_tflite(path, x):
     it = tf.lite.Interpreter(path, num_threads=2)
