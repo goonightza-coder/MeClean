@@ -60,7 +60,7 @@ fun mainLfw(args: Array<String>) {
         for (j in listOf(0.42f, 0.45f, 0.48f)) for (l in listOf(0f, 10.4f, 10.8f, 11.2f))
             measure("hard album, clear >= $l", mix, album, PeopleClusterer.Config(join = j), { len[it] >= l })
         for (w in listOf(0.36f, 0.39f, 0.42f)) for (m in listOf(0.06f, 0.10f))
-            measure("hard, weak $w margin $m", mix, album, PeopleClusterer.Config(weakAssign = w, weakMargin = m), { len[it] >= 10.8f })
+            measure("hard, weak $w margin $m", mix, album, PeopleClusterer.Config(name = w, nameMargin = m), { len[it] >= 10.8f })
         // the same album with 3 different people per photo
         val mixed = album.toList().shuffled(rnd)
         val slot = HashMap<Int, Long>(); val used = HashMap<Long, HashSet<Int>>(); var ph = 0L

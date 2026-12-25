@@ -21,8 +21,10 @@ import kotlin.math.sqrt
  * 3. Only photos from about the same time are compared, when there are any: a child is followed from
  *    year to year instead of being compared with itself as an adult.
  * 4. Two faces in one photo are two people. People that keep appearing together are never joined.
- * 5. Small, blurred or turned faces never start or join groups; they are only assigned to a person
- *    who clearly wins over the runner-up, otherwise they stay "unsure".
+ * 5. Small, blurred or turned faces never start or join groups. They, and people seen only once or
+ *    twice, are compared with the closest pictures of everybody known: a clear winner gets them, a
+ *    likely one is guessed for the user to confirm, the rest is only put together with its like.
+ *    What the user confirms becomes a picture to compare with, what he refuses counts against.
  *
  * The numbers in [Config] were chosen with tools/face, results in tools/face/README.md.
  */
@@ -43,10 +45,15 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         val few: Int = 20,
         /** Faces taken within this many days are compared with each other. */
         val window: Int = 550,
-        /** A weak face is assigned when it is at least this similar to the person ... */
-        val weakAssign: Float = 0.33f,
+        /** A leftover face is given to a person when it is at least this similar to his closest pictures ... */
+        val name: Float = 0.30f,
         /** ... and the next person is at least this much less similar. */
-        val weakMargin: Float = 0.06f,
+        val nameMargin: Float = 0.04f,
+        /** The same for faces the user is only asked about. */
+        val guess: Float = 0.18f,
+        val guessMargin: Float = 0.01f,
+        /** Leftover faces nobody was guessed for are shown together from this average similarity on. */
+        val pile: Float = 0.32f,
         /** Neighbours looked at per face. */
         val neighbours: Int = 48,
         /** Two people may share this part of their photos (collages, mirrors) and still join. */
@@ -57,9 +64,12 @@ class PeopleClusterer(private val cfg: Config = Config()) {
     /**
      * One face. [cluster] = index into the input clusters when it must stay there, else -1.
      * [before] = the input person it belonged to so far, only used to let people keep their identity.
-     * [day] = when the photo was taken, in days; 0 = unknown.
+     * [day] = when the photo was taken, in days; 0 = unknown. [not] = input persons the user said it is not.
      */
-    class Face(val photo: Long, val emb: FloatArray, val clear: Boolean, val cluster: Int = -1, val before: Int = -1, val day: Int = 0)
+    class Face(
+        val photo: Long, val emb: FloatArray, val clear: Boolean, val cluster: Int = -1, val before: Int = -1, val day: Int = 0,
+        val not: IntArray = NO_INTS,
+    )
 
     /** [person] = index into the input persons. */
     class Cluster(val person: Int)
@@ -74,6 +84,8 @@ class PeopleClusterer(private val cfg: Config = Config()) {
      * [clusterOf] per face: output cluster or -1 (unsure). [personOf] per output cluster: output
      * person. [clusterSource] / [personSource]: the input index an output one continues, or -1 = new.
      * [personMerged] maps every input person to the output person with most of its faces (-1 = none).
+     * For faces of nobody the user would see: [guessOf] = the output person it probably is or -1, with
+     * [guessScore]; [pileOf] = a number shared by faces that probably are one person, or -1.
      */
     class Result(
         val clusterOf: IntArray,
@@ -82,6 +94,9 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         val personSource: IntArray,
         val personMerged: IntArray,
         val questions: List<Question>,
+        val guessOf: IntArray,
+        val guessScore: FloatArray,
+        val pileOf: IntArray,
         val joinUsed: Float,
     )
 
@@ -195,6 +210,7 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         val fixed = ArrayList<Boolean>()
         for (p in persons) fixed.add(p.fixed)
         for (c in clusters) groups.add(Group(c.person))
+        val refusedBy = ArrayList<Pair<Int, Int>>()
         for (i in faces.indices) {
             val f = faces[i]
             var g = f.cluster
@@ -202,6 +218,7 @@ class PeopleClusterer(private val cfg: Config = Config()) {
                 if (!f.clear) continue
                 g = groups.size
                 groups.add(Group(fixed.size))
+                for (p in f.not) refusedBy.add(fixed.size to p)
                 fixed.add(false)
             }
             groupOf[i] = g
@@ -219,7 +236,7 @@ class PeopleClusterer(private val cfg: Config = Config()) {
             return x
         }
         val apart = HashMap<Int, HashSet<Int>>()
-        for ((a, b) in notSame) {
+        for ((a, b) in notSame + refusedBy) {
             if (a == b) continue
             apart.getOrPut(a) { HashSet() }.add(b)
             apart.getOrPut(b) { HashSet() }.add(a)
@@ -337,34 +354,50 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         }
         for (i in faces.indices) if (groupOf[i] >= 0) groupOf[i] = groupRoot(groupOf[i])
 
-        // ---- weak faces: only a clear winner ----
-        val big = groups.indices.filter { groups[it].alive && groups[it].n > 1 }
-        val alone = Group(-1)
+        // ---- what is left: weak faces, and people seen in one or two photos only ----
+        val guessRoot = IntArray(faces.size) { -1 }
+        val guessScore = FloatArray(faces.size)
+        fun known(p: Int) = fixed[p] || (photosOf[p]?.size ?: 0) >= SHOWN
+        val left = ArrayList<Left>()
+        val ofGroup = HashMap<Int, Left>()
         for (i in faces.indices) {
-            if (groupOf[i] >= 0) continue
-            if (i and 255 == 0 && isCancelled()) break
-            val f = faces[i]
-            var best = -1
-            var bestS = -1f
-            var secondS = -1f
-            alone.clear()
-            alone.add(periodOf(f.day), embs[i], 1)
-            for (g in big) {
-                val gr = groups[g]
-                val s = score(gr, alone)
-                val samePerson = best >= 0 && personRoot(gr.person) == personRoot(groups[best].person)
-                if (s > bestS) {
-                    if (!samePerson) secondS = bestS
-                    best = g
-                    bestS = s
-                } else if (!samePerson && s > secondS) {
-                    secondS = s
+            val g = groupOf[i]
+            if (g < 0) left.add(Left(-1, intArrayOf(i)))
+            else if (g >= clusters.size && !known(personRoot(groups[g].person))) {
+                val u = ofGroup[g]
+                if (u == null) ofGroup[g] = Left(g, intArrayOf(i)).also { left.add(it) } else u.faces += i
+            }
+        }
+        val galleries = galleries(faces, embs, groupOf, { personRoot(groups[it].person) }, ::known)
+        compare(left, galleries, faces, embs, photosOf, { personRoot(it) }, isCancelled)
+        for (u in left.sortedByDescending { it.score }) {
+            val p = u.person
+            if (p < 0) continue
+            val photos = photosOf[p] ?: HashSet<Long>().also { photosOf[p] = it }
+            val pr = if (u.group >= 0) personRoot(groups[u.group].person) else -1
+            if (pr >= 0 && apart[pr]?.contains(p) == true) continue
+            if (u.score >= cfg.name && u.score - u.next >= cfg.nameMargin) {
+                // another face of the same photo may have been more like this person
+                if (u.faces.any { faces[it].photo in photos }) continue
+                for (i in u.faces) photos.add(faces[i].photo)
+                if (pr >= 0) personParent[pr] = p else groupOf[u.faces[0]] = galleries.getValue(p).group
+            } else if (u.score >= cfg.guess && u.score - u.next >= cfg.guessMargin) {
+                for (i in u.faces) {
+                    guessRoot[i] = p
+                    guessScore[i] = u.score
                 }
             }
-            if (best < 0 || bestS < cfg.weakAssign || bestS - secondS < cfg.weakMargin) continue
-            val photos = photosOf[personRoot(groups[best].person)]
-            if (photos == null || !photos.add(f.photo)) continue // already in this photo with another face
-            groupOf[i] = best
+        }
+        // the rest among themselves
+        val pileOf = IntArray(faces.size) { -1 }
+        val rest = left.filter { u -> guessRoot[u.faces[0]] < 0 && (u.group < 0 && groupOf[u.faces[0]] < 0 || u.group >= 0 && !known(personRoot(groups[u.group].person))) }
+            .flatMap { it.faces.asList() }
+        if (cfg.pile < STRICT && rest.size > 1 && !isCancelled()) {
+            val r = PeopleClusterer(cfg.copy(join = cfg.pile, ask = cfg.pile, common = 0f, window = 0, far = 0f, pile = STRICT, name = 9f, guess = 9f))
+                .run(rest.map { Face(faces[it].photo, embs[it], true) }, emptyList(), emptyList(), emptyList(), isCancelled)
+            val size = IntArray(r.personSource.size)
+            for (x in rest.indices) size[r.personOf[r.clusterOf[x]]]++
+            for (x in rest.indices) r.personOf[r.clusterOf[x]].let { if (size[it] > 1) pileOf[rest[x]] = it }
         }
 
         // ---- questions: alike, but not enough to be sure ----
@@ -389,9 +422,9 @@ class PeopleClusterer(private val cfg: Config = Config()) {
             val b = k.toInt()
             val na = photosOf[a]?.size ?: 0
             val nb = photosOf[b]?.size ?: 0
-            if (max(na, nb) < 3 || min(na, nb) < 2 || !mayBeOne(a, b)) continue
+            if (!known(a) || !known(b) || max(na, nb) < SHOWN || !mayBeOne(a, b)) continue
             // the most likely "yes" first, and among equals what settles more photos
-            asked.add(Asked(a, b, s, s + 0.02f * kotlin.math.ln(min(na, nb).toFloat())))
+            asked.add(Asked(a, b, s, s + 0.02f * kotlin.math.ln(max(1, min(na, nb)).toFloat())))
         }
         asked.sortByDescending { it.worth }
 
@@ -441,8 +474,122 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         onProgress(1f)
         return Result(
             clusterOf, personOf.toIntArray(), clusterSource.toIntArray(), personSource,
-            personMerged, questions, bar,
+            personMerged, questions, IntArray(faces.size) { if (guessRoot[it] < 0) -1 else outPerson[personRoot(guessRoot[it])] ?: -1 },
+            guessScore, pileOf, bar,
         )
+    }
+
+    /** Faces that are nobody's yet: one weak face, or a [group] seen in too few photos. */
+    private class Left(val group: Int, var faces: IntArray) {
+        var person = -1
+        var score = -1f
+        var next = 0f
+    }
+
+    /** What a person looks like: [size] pictures in [all], clear ones and those the user confirmed. */
+    private class Gallery(val group: Int, val all: FloatArray, val size: Int, val middle: FloatArray, val refused: List<FloatArray>)
+
+    private fun galleries(
+        faces: List<Face>, embs: Array<FloatArray>, groupOf: IntArray, personOf: (Int) -> Int, known: (Int) -> Boolean,
+    ): Map<Int, Gallery> {
+        val held = HashMap<Int, ArrayList<Int>>()
+        val other = HashMap<Int, ArrayList<Int>>()
+        for (i in faces.indices) {
+            if (groupOf[i] < 0) continue
+            val p = personOf(groupOf[i])
+            if (!known(p)) continue
+            if (faces[i].cluster >= 0) held.getOrPut(p) { ArrayList() }.add(i) else if (faces[i].clear) other.getOrPut(p) { ArrayList() }.add(i)
+        }
+        val refused = HashMap<Int, ArrayList<FloatArray>>()
+        for (i in faces.indices) for (p in faces[i].not) refused.getOrPut(p) { ArrayList() }.add(embs[i])
+        val out = HashMap<Int, Gallery>()
+        for (p in held.keys + other.keys) {
+            // a big person is represented by an even selection over the years
+            val pick = thin(held[p].orEmpty(), GALLERY / 2) + thin(other[p].orEmpty(), GALLERY / 2)
+            val dim = embs[pick[0]].size
+            val all = FloatArray(pick.size * dim)
+            val middle = FloatArray(dim)
+            for (x in pick.indices) {
+                val e = embs[pick[x]]
+                System.arraycopy(e, 0, all, x * dim, dim)
+                for (d in 0 until dim) middle[d] += e[d] / pick.size
+            }
+            out[p] = Gallery(groupOf[pick[0]], all, pick.size, middle, refused[p].orEmpty())
+        }
+        return out
+    }
+
+    private fun thin(l: List<Int>, most: Int): List<Int> = if (l.size <= most) l else List(most) { l[(it.toLong() * l.size / most).toInt()] }
+
+    /**
+     * Finds for every [Left] the person whose pictures it is closest to, and the runner-up. Compared
+     * are the tenth of the pictures (at least 3) that are most alike: a side view with the side views,
+     * a child with the pictures of that age.
+     */
+    private fun compare(
+        left: List<Left>, galleries: Map<Int, Gallery>, faces: List<Face>, embs: Array<FloatArray>,
+        photosOf: Array<HashSet<Long>?>, root: (Int) -> Int, isCancelled: () -> Boolean,
+    ) {
+        if (left.isEmpty() || galleries.isEmpty()) return
+        val people = galleries.entries.toList()
+        val not = faces.map { f -> if (f.not.isEmpty()) NO_INTS else IntArray(f.not.size) { root(f.not[it]) } }
+        val next = java.util.concurrent.atomic.AtomicInteger(0)
+        var failure: Throwable? = null
+        val workers = (0 until max(1, min(cfg.threads, left.size / 64 + 1))).map { t ->
+            Thread {
+                try {
+                    val rough = FloatArray(people.size)
+                    val sims = FloatArray(GALLERY + 1)
+                    while (!isCancelled()) {
+                        val u = left.getOrNull(next.getAndIncrement()) ?: break
+                        // the exact comparison only for the most likely people
+                        for (k in people.indices) rough[k] = u.faces.maxOf { dot(embs[it], people[k].value.middle) }
+                        val order = people.indices.sortedByDescending { rough[it] }.take(LIKELY)
+                        for (k in order) {
+                            val (p, g) = people[k]
+                            if (u.faces.any { p in not[it] || photosOf[p]?.contains(faces[it].photo) == true }) continue
+                            var s = 0f
+                            for (i in u.faces) s += closest(embs[i], g, sims)
+                            s /= u.faces.size
+                            // more like a face the user refused for this person than like the person
+                            if (g.refused.isNotEmpty() && u.faces.any { i -> g.refused.any { dot(it, embs[i]) > s } }) continue
+                            if (s > u.score) {
+                                u.next = max(u.score, 0f)
+                                u.score = s
+                                u.person = p
+                            } else if (s > u.next) {
+                                u.next = s
+                            }
+                        }
+                    }
+                } catch (e: Throwable) {
+                    failure = e
+                }
+            }.apply { name = "left-$t"; start() }
+        }
+        for (w in workers) w.join()
+        failure?.let { throw it }
+    }
+
+    private fun closest(e: FloatArray, g: Gallery, sims: FloatArray): Float {
+        val want = min(g.size, max(3, g.size / 10))
+        var n = 0
+        val dim = e.size
+        for (x in 0 until g.size) {
+            var s = 0f
+            val o = x * dim
+            for (d in 0 until dim) s += e[d] * g.all[o + d]
+            if (n == want && s <= sims[n - 1]) continue
+            var k = if (n < want) n++ else n - 1
+            while (k > 0 && sims[k - 1] < s) {
+                sims[k] = sims[k - 1]
+                k--
+            }
+            sims[k] = s
+        }
+        var sum = 0f
+        for (k in 0 until n) sum += sims[k]
+        return sum / n
     }
 
     /** True when two people appear in the same photos more than collages would explain. */
@@ -465,7 +612,7 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         if (cfg.common == 0f || clear.size < 2) return same
         val step = (clear.size + SAMPLE - 1) / SAMPLE // a sample is enough for an average
         val some = clear.indices.filter { it % step == 0 }.map { Face(faces[clear[it]].photo, faces[clear[it]].emb, true) }
-        val strict = PeopleClusterer(cfg.copy(join = STRICT, ask = STRICT, common = 0f, window = 0, far = 0f))
+        val strict = PeopleClusterer(cfg.copy(join = STRICT, ask = STRICT, common = 0f, window = 0, far = 0f, pile = STRICT, name = 9f, guess = 9f))
             .run(some, emptyList(), emptyList(), emptyList(), isCancelled)
         val dim = some[0].emb.size
         val groups = strict.clusterSource.size
@@ -565,6 +712,11 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         /** Faces this similar are the same person in any album. */
         private const val STRICT = 0.60f
         private const val SAMPLE = 6000
+
+        /** A person is shown from this many photos on. */
+        const val SHOWN = 3
+        private const val GALLERY = 400
+        private const val LIKELY = 12
 
         /** Scales [v] to length 1 in place; false when it has no direction. */
         fun normalize(v: FloatArray): Boolean {

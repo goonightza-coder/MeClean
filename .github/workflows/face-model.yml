@@ -13,6 +13,19 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "3.11", cache: pip, cache-dependency-path: tools/face/requirements.txt}
       - run: pip install -q -r tools/face/requirements.txt 2>&1 | tail -3
+      - name: LFW
+        run: |
+          python - <<'P'
+          from sklearn.datasets import fetch_lfw_people
+          fetch_lfw_people(data_home="/tmp/lfw", funneled=False, min_faces_per_person=60, resize=0.1)
+          P
+          find /tmp/lfw -maxdepth 2
+      - uses: actions/cache@v4
+        id: emb
+        with: {path: /tmp/emb, key: "emb-${{ hashFiles('tools/face/evaluate.py', 'tools/face/convert.py') }}"}
+      - name: Evaluate
+        if: steps.emb.outputs.cache-hit != 'true'
+        run: mkdir -p /tmp/emb && python tools/face/evaluate.py app/src/main/assets /tmp/lfw/lfw_home/lfw /tmp/emb 2>&1 | grep -v "^20\|^E0000\|^WARNING\|^To enable"
       - uses: actions/cache@v4
         id: hard
         with: {path: /tmp/hard/*.bin, key: "emb-hard-${{ hashFiles('tools/face/hard.py', 'tools/face/facelib.py') }}"}
@@ -39,5 +52,10 @@ jobs:
           P
           ls gallagher | wc -l; cd - > /dev/null; cp app/src/main/assets/*.tflite /tmp/hard/
           PYTHONPATH=tools/face python tools/face/hard.py /tmp/hard /tmp/set /tmp/hard 2>&1 | grep -v "^20\|^E0000\|^WARNING\|^To enable\|^INFO"
-      - name: Explore
-        run: PYTHONPATH=tools/face python tools/face/explore.py /tmp/hard 2>&1 | grep -v "^20\|^E0000\|^WARNING\|^To enable\|^INFO"
+      - name: Cluster
+        run: |
+          git fetch -q --depth 1 origin tag v1.7 tag v1.8
+          git show v1.8:app/src/main/java/com/meclean/app/face/PeopleClusterer.kt | sed 's/^package com.meclean.app.face/package old18/' > /tmp/Old18.kt
+          git show v1.7:app/src/main/java/com/meclean/app/face/PeopleClusterer.kt | sed 's/^package com.meclean.app.face/package old17/' > /tmp/Old17.kt
+          kotlinc app/src/main/java/com/meclean/app/face/PeopleClusterer.kt tools/face/Measure.kt tools/face/MeasureHard.kt tools/face/MeasureLeft.kt /tmp/Old17.kt /tmp/Old18.kt -include-runtime -d /tmp/m.jar 2>&1 | grep -v warning || true
+          java -Xmx4g -cp /tmp/m.jar MeasureLeftKt /tmp/hard /tmp/emb sweep
