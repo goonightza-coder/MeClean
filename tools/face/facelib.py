@@ -105,10 +105,20 @@ class Finder:
         return o
 
 FIELDS = ("label", "photo", "day", "clear", "hasbody", "age")
+FLOATS = ("len", "front", "score", "size")
+BLOCKS = (("emb", 128), ("body", 1024), ("colour", 96), ("emb2", 128))
 def write(path, rows):
-    """int32 n, dim, body dim, colour dim; then per face the FIELDS, clarity, frontalness, face, body, colour."""
+    """int32 n, then the sizes of the BLOCKS; then per face the FIELDS (int32), FLOATS and BLOCKS (float32)."""
     with open(path, "wb") as o:
-        np.array([len(rows), 128, 1024, 96], "<i4").tofile(o)
+        np.array([len(rows)] + [n for _, n in BLOCKS], "<i4").tofile(o)
         for r in rows:
-            np.array([int(r[k]) for k in FIELDS], "<i4").tofile(o); np.array([r["len"], r["front"]], "<f4").tofile(o)
-            for k in ("emb", "body", "colour"): r[k].astype("<f4").tofile(o)
+            r["size"] = min(r["w"], r["h"])
+            np.array([int(r[k]) for k in FIELDS], "<i4").tofile(o); np.array([r[k] for k in FLOATS], "<f4").tofile(o)
+            for k, _ in BLOCKS: r[k].astype("<f4").tofile(o)
+def read(path):
+    b = open(path, "rb").read(); h = np.frombuffer(b, "<i4", 1 + len(BLOCKS)); w = len(FIELDS) + len(FLOATS) + int(h[1:].sum()); off = 4 * len(h)
+    a, f = (np.frombuffer(b, t, offset=off).reshape(h[0], w) for t in ("<i4", "<f4")); d = {k: a[:, i] for i, k in enumerate(FIELDS)}; c = len(FIELDS)
+    for k in FLOATS: d[k] = f[:, c]; c += 1
+    for k, n in BLOCKS: d[k] = f[:, c:c + n]; c += n
+    d["clear"], d["hasbody"] = d["clear"] == 1, d["hasbody"] == 1
+    return d

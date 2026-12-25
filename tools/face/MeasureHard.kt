@@ -11,9 +11,9 @@ class Album(val name: String, val faces: List<F>)
 
 fun set(f: String, dayIsMinute: Boolean = false): List<F> {
     val b = ByteBuffer.wrap(File(f).readBytes()).order(ByteOrder.LITTLE_ENDIAN)
-    val n = b.int; val d = b.int; val extra = b.int + b.int
+    val n = b.int; val d = b.int; val extra = b.int + b.int + b.int
     return List(n) {
-        val l = b.int; val p = b.int; val t = b.int; val c = b.int; b.int; b.int; b.float; b.float
+        val l = b.int; val p = b.int; val t = b.int; val c = b.int; b.int; b.int; b.float; b.float; b.float; b.float
         val e = FloatArray(d) { b.float }; b.position(b.position() + extra * 4)
         F(l, p.toLong(), if (dayIsMinute) t / 1440 else t, c == 1, e)
     }

@@ -69,34 +69,29 @@ truth = {}
 for line in open(f"{src}/gallagher/truth.txt", encoding="latin1"):
     p = re.split(r"[\t ,]+", line.strip())
     if len(p) >= 6: truth.setdefault(p[0], []).append([float(v) for v in p[1:6]])
-rows = []; nophoto = 0; missed = 0; extra = 0; days = []
-for ph, (name, ts) in enumerate(sorted(truth.items())):
-    f = f"{src}/gallagher/{name}"
-    if not os.path.exists(f) or os.path.getsize(f) < 5000: nophoto += 1; continue
-    raw = Image.open(f); ex = raw.getexif(); when = ex.get_ifd(0x8769).get(0x9003) or ex.get(306)
-    try: sec = time.mktime(time.strptime(when, "%Y:%m:%d %H:%M:%S"))
-    except Exception: sec = 0
-    im = np.asarray(raw.convert("RGB"))[:, :, ::-1]; k = min(1, 2048 / max(im.shape[:2])); im = cv2.resize(im, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else im.copy()
-    fs = F.find(im); used = set()
-    for lx, ly, rx, ry, who in ts:
-        c = np.array([(lx + rx) / 2 * k, (ly + ry) / 2 * k]); d = [np.hypot(*(np.array(q["pts"][:2]).mean(0) - c)) / max(q["w"], 1) for q in fs]
-        j = int(np.argmin(d)) if d else -1
-        if j < 0 or d[j] > 0.5 or j in used: missed += 1; continue
-        used.add(j); fs[j].update(label=int(who), photo=ph, day=int(sec // 60), age=0); rows.append(fs[j])
-    for j, q in enumerate(fs):
-        if j not in used: extra += 1; q.update(label=-1, photo=ph, day=int(sec // 60), age=0); rows.append(q)  # not labelled: unknown who
-write(f"{out}/family.bin", rows)
-K = [r for r in rows if r["label"] >= 0]
-print(f"family: photos missing {nophoto}, labelled faces found {len(K)}, missed {missed}, not labelled {extra}, clear {np.mean([r['clear'] for r in K])*100:.0f}%, with time {np.mean([r['day']>0 for r in K])*100:.0f}%")
-E = np.array([r["emb"] for r in K]); L = np.array([r["label"] for r in K]); T = np.array([r["day"] for r in K]); PH = np.array([r["photo"] for r in K]); C = np.array([r["clear"] for r in K])
-print("  faces per person", sorted(np.bincount(L).tolist(), reverse=True)[:32])
-iu = np.triu_indices(len(L), 1); same = L[iu[0]] == L[iu[1]]; s = (E @ E.T)[iu]; gap = np.abs(T[iu[0]] - T[iu[1]]); twoph = PH[iu[0]] != PH[iu[1]]; tt = (T[iu[0]] > 0) & (T[iu[1]] > 0); cc = C[iu[0]] & C[iu[1]]
-print("  clear same", pct(s[same & cc])); print("  clear other", pct(s[~same & cc]), "p99 %.3f p99.9 %.3f" % tuple(np.percentile(s[~same & cc], [99, 99.9])), "| in one photo p99 %.3f max %.3f" % (np.percentile(s[~same & cc & ~twoph], 99), s[~same & cc & ~twoph].max()))
-for name in ("body", "colour"):
-    B = np.array([r[name] for r in K]); has = np.array([r["hasbody"] for r in K]); b = (B @ B.T)[iu]; hh = has[iu[0]] & has[iu[1]]
-    print(f"  {name}: usable {has.mean()*100:.0f}%")
-    for lo, hi in ((0, 60), (60, 360), (360, 1440), (1440, 10 ** 9)):
-        q = tt & twoph & hh & (gap >= lo) & (gap < hi)
-        if (q & same).sum() > 5 and (q & ~same).sum() > 5:
-            o = b[q & ~same]; g = b[q & same]; line = " ".join(f"FAR {f}: thr {np.quantile(o,1-f):.3f} TAR {(g>=np.quantile(o,1-f)).mean()*100:.0f}%" for f in (.05, .02, .01))
-            print(f"    gap {lo}-{hi} min: same {pct(g)} | other {pct(o)} | {line}")
+def album(bad):
+    """bad: half of the photos are small or shaken, as pictures from chats and quick shots are."""
+    r = np.random.default_rng(4); rows = []; missed = extra = 0
+    for ph, (name, ts) in enumerate(sorted(truth.items())):
+        f = f"{src}/gallagher/{name}"
+        if not os.path.exists(f) or os.path.getsize(f) < 5000: continue
+        raw = Image.open(f); ex = raw.getexif(); when = ex.get_ifd(0x8769).get(0x9003) or ex.get(306)
+        try: sec = time.mktime(time.strptime(when, "%Y:%m:%d %H:%M:%S"))
+        except Exception: sec = 0
+        im = np.asarray(raw.convert("RGB"))[:, :, ::-1]; k = min(1, 2048 / max(im.shape[:2])); spoil = bad and r.random() < 0.5
+        if spoil: k = r.uniform(0.18, 0.5) * 2048 / max(im.shape[:2])
+        im = cv2.resize(im, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else im.copy()
+        if spoil and r.random() < 0.5: im = cv2.GaussianBlur(im, (0, 0), r.uniform(0.6, 1.4))
+        fs = F.find(im); used = set()
+        for lx, ly, rx, ry, who in ts:
+            c = np.array([(lx + rx) / 2 * k, (ly + ry) / 2 * k]); d = [np.hypot(*(np.array(q["pts"][:2]).mean(0) - c)) / max(q["w"], 1) for q in fs]
+            j = int(np.argmin(d)) if d else -1
+            if j < 0 or d[j] > 0.5 or j in used: missed += 1; continue
+            used.add(j); fs[j].update(label=int(who), photo=ph, day=int(sec // 60), age=int(spoil)); rows.append(fs[j])
+        for j, q in enumerate(fs):
+            if j not in used: extra += 1; q.update(label=-1, photo=ph, day=int(sec // 60), age=int(spoil)); rows.append(q)  # not labelled: unknown who
+    K = [q for q in rows if q["label"] >= 0]
+    print(f"family{' with bad photos' if bad else ''}: labelled faces found {len(K)}, missed {missed}, not labelled {extra}, clear {np.mean([q['clear'] for q in K])*100:.0f}%")
+    return rows
+write(f"{out}/family.bin", album(False))
+write(f"{out}/familybad.bin", album(True))
