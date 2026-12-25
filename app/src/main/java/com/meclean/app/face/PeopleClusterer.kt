@@ -20,7 +20,7 @@ import kotlin.math.sqrt
  * 4. Small, blurred or turned faces never start or join groups; they are only assigned to a person
  *    who clearly wins over the runner-up, otherwise they stay "unsure".
  *
- * The numbers in [Config] were chosen with tools/face/Measure.kt on LFW (see its README).
+ * The numbers in [Config] were chosen with tools/face/Measure.kt on LFW, results in tools/face/README.md.
  */
 class PeopleClusterer(private val cfg: Config = Config()) {
 

@@ -92,6 +92,11 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
         return out
     }
 
+    private fun unpack(blob: ByteArray): FloatArray? {
+        val b = ByteBuffer.wrap(blob).order(ByteOrder.LITTLE_ENDIAN)
+        return if (b.remaining() == FaceNets.DIM * 4) FloatArray(FaceNets.DIM) { b.float } else null
+    }
+
     /** Face id -> embedding, read in pages (one row per face would not fit one cursor window anyway). */
     fun embeddings(): HashMap<Long, FloatArray> {
         val out = HashMap<Long, FloatArray>()
@@ -102,8 +107,7 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
                 while (c.moveToNext()) {
                     n++
                     last = c.getLong(0)
-                    val b = ByteBuffer.wrap(c.getBlob(1)).order(ByteOrder.LITTLE_ENDIAN)
-                    if (b.remaining() == FaceNets.DIM * 4) out[last] = FloatArray(FaceNets.DIM) { b.float }
+                    unpack(c.getBlob(1))?.let { out[last] = it }
                 }
             }
             if (n == 0) return out
@@ -141,8 +145,22 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
 
     class NewFace(val box: FaceBox, val width: Int, val height: Int, val quality: Float, val clear: Boolean, val emb: FloatArray)
 
-    /** Replaces what is known about [photo]; an empty list remembers "no faces in it". */
+    /**
+     * Replaces what is known about [photo]; an empty list remembers "no faces in it". A face that was
+     * already there (the photo was edited or looked at again) stays with its person, so nothing the
+     * user said about it is lost.
+     */
     fun putPhoto(photo: Long, modified: Long, size: Long, faces: List<NewFace>) = tx { db ->
+        val before = ArrayList<Pair<FloatArray, Long>>()
+        db.rawQuery("SELECT emb, cluster FROM face WHERE photo=$photo AND cluster>0", null).use { c ->
+            while (c.moveToNext()) unpack(c.getBlob(0))?.let { before.add(it to c.getLong(1)) }
+        }
+        fun clusterOf(f: NewFace): Long {
+            val best = before.maxByOrNull { PeopleClusterer.dot(it.first, f.emb) } ?: return 0L
+            if (PeopleClusterer.dot(best.first, f.emb) < SAME_FACE) return 0L
+            before.remove(best)
+            return best.second
+        }
         db.delete("face", "photo=?", arrayOf(photo.toString()))
         db.delete("failed", "id=?", arrayOf(photo.toString()))
         db.insertWithOnConflict("photo", null, ContentValues().apply {
@@ -158,6 +176,7 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
             put("b", f.box.bottom / f.height)
             put("quality", f.quality)
             put("clear", if (f.clear) 1 else 0)
+            put("cluster", clusterOf(f))
             put("emb", ByteBuffer.allocate(f.emb.size * 4).order(ByteOrder.LITTLE_ENDIAN).also { b -> f.emb.forEach { b.putFloat(it) } }.array())
         })
     }
@@ -257,6 +276,9 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
     companion object {
         private const val NAME = "people.db"
         private const val MAX_TRIES = 3
+
+        /** The same face in the same photo, read twice. Different people of one photo are far below. */
+        private const val SAME_FACE = 0.8f
         private const val KEEP_MS = 35L * 24 * 3600 * 1000
 
         /** Deletes the file and its journals. Every [FaceDb] must be closed before. */

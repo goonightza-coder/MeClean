@@ -56,7 +56,7 @@ def show(tagname):
 def tap(word, wait=2.0, hold=False):
     for _ in range(8):
         for a, b in texts():
-            if word in a:
+            if (a.startswith(word[1:]) if word[0] == '^' else word in a):
                 x, y = (b[0] + b[2]) // 2, (b[1] + b[3]) // 2
                 sh(f"adb shell input swipe {x} {y} {x} {y} 900" if hold else f"adb shell input tap {x} {y}"); time.sleep(wait); return b
         time.sleep(1)
@@ -114,7 +114,7 @@ if cell("คนที่ 1"):
         y = w[-1][3] + 150; sh(f"adb shell input swipe 200 {y} 200 {y} 900"); time.sleep(1.5); show("picked"); tap("ไม่ใช่คนนี้", 6); show("removed one")
     tap("รวมกับคนอื่น", 3); show("merge dialog"); back(2)
 judge("after rename and one removal")
-tap("อยู่ด้วยกัน"); cell("Mae"); cell(friend); show("two picked"); tap("ดูรูปที่อยู่ด้วยกัน", 4); show("together photos"); back()
+tap("อยู่ด้วยกัน"); cell("Mae"); cell(friend); show("two picked"); tap("^ดูรูปที่อยู่ด้วยกัน", 4); show("together photos"); back()
 tap("มีรูปมากสุด"); sh("adb shell input swipe 500 1800 500 300 300"); time.sleep(2); tap("ยังไม่แน่ใจ", 6); show("unsure"); bounds("unsure")
 sh("adb shell input tap 160 480"); time.sleep(3); show("who is it"); sh("adb shell input keyevent 4"); time.sleep(1); back()
 
