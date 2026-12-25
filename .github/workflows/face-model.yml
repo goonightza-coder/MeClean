@@ -20,6 +20,16 @@ jobs:
           echo "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79  models/face_recognition_sface/face_recognition_sface_2021dec.onnx" | sha256sum -c
       - name: Convert
         run: python tools/face/convert.py /tmp/zoo /tmp/out && ls -la /tmp/out
+      - name: Same TFLite version as the app
+        run: |
+          python -m venv /tmp/v16 && /tmp/v16/bin/pip install -q tensorflow-cpu==2.16.1 2>&1 | tail -1
+          /tmp/v16/bin/python - <<'P' 2>&1 | grep -v "^20\|E0000"
+          import tensorflow as tf, numpy as np
+          for n in ("face_yunet", "face_sface", "face_sface_dyn"):
+              i = tf.lite.Interpreter(f"/tmp/out/{n}.tflite"); i.allocate_tensors(); d = i.get_input_details()[0]
+              i.set_tensor(d["index"], np.full(d["shape"], 100, np.float32)); i.invoke()
+              print("TF", tf.__version__, n, "ok", [(o["name"], list(o["shape"]), float(np.abs(i.get_tensor(o["index"])).max())) for o in i.get_output_details()])
+          P
       - name: LFW
         run: |
           python - <<'P'

@@ -12,3 +12,4 @@ psutil
 opencv-python-headless==4.10.0.84
 scikit-learn
 numpy==1.26.4
+pillow
