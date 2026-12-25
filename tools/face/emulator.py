@@ -161,10 +161,11 @@ for name in ("จับกลุ่มได้", "เจอครั้งเ�
         if tap("หน้านี้คือใคร", 4):
             show("who"); bounds("who")
             if name == "จับกลุ่มได้":
-                b = tap("พิมพ์ชื่อ", 3); sh("adb shell input text Nong"); time.sleep(2); bounds("who with keyboard"); tap("บันทึก", 8)
+                b = tap("^พิมพ์ชื่อ", 3); sh("adb shell input text Nong"); time.sleep(2); print("with keyboard:", [x for x in texts() if x[0] in ("Nong", "บันทึก", "คนใหม่")]); tap("บันทึก", 8)
             elif any(a == "ใช่" for a, _ in texts()): tap("ใช่", 8)
             else: cell("Mae")
         judge("after " + name); left(name); show("after picking"); back()
+        if any("คือใคร" in a for a, _ in texts()): back()
 back(); show("people again"); cell("Mae"); show("Mae"); bounds("Mae"); back()
 
 # questions rarely come up with such clean pictures: put two in by hand
