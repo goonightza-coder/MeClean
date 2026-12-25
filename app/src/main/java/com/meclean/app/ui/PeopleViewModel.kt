@@ -20,6 +20,7 @@ class PeopleViewModel(application: Application) : AndroidViewModel(application) 
     val data = repo.data
     val progress = repo.progress
     val crops get() = repo.crops
+    val leftUnsorted get() = repo.leftUnsorted
 
     fun refresh() = repo.refresh()
 
@@ -29,11 +30,11 @@ class PeopleViewModel(application: Application) : AndroidViewModel(application) 
         PeopleService.start(app)
     }
 
-    /** A few new photos are looked at without asking; the user turned the feature on already. */
+    /** A few new photos, or people left unsorted, are done without asking; the user turned this on. */
     fun startIfFewNew() {
         val waiting = repo.data.value.waiting
         val phase = repo.progress.value.phase
-        if (repo.enabled.value && waiting in 1..200 && phase != PeoplePhase.STOPPED && phase != PeoplePhase.ERROR && !repo.isRunning) start()
+        if (repo.enabled.value && (waiting in 1..200 || (waiting == 0 && repo.leftUnsorted)) && phase != PeoplePhase.STOPPED && phase != PeoplePhase.ERROR && !repo.isRunning) start()
     }
 
     fun stop() = repo.stop()

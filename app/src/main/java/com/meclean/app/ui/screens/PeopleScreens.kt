@@ -289,7 +289,8 @@ fun PeopleScreen(
                 }
                 if (shown.isEmpty() && data.loaded && !pr.running) wide("none") {
                     Text(
-                        if (data.people.isEmpty()) "ยังไม่พบคนที่อยู่ในรูปอย่างน้อย 3 รูป" else "ยังไม่ได้ตั้งชื่อใคร แตะที่คน แล้วแตะ \"แก้ชื่อ\"",
+                        if (data.people.isEmpty() && vm.leftUnsorted) "กำลังแยกแต่ละคน"
+                        else if (data.people.isEmpty()) "ยังไม่พบคนที่อยู่ในรูปอย่างน้อย 3 รูป" else "ยังไม่ได้ตั้งชื่อใคร แตะที่คน แล้วแตะ \"แก้ชื่อ\"",
                         color = p.muted, fontSize = 14.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
                     )
                 }
@@ -585,7 +586,10 @@ fun AskPeopleScreen(vm: PeopleViewModel, onBack: () -> Unit) {
     // the answer buttons wait until both faces can be seen
     LaunchedEffect(q?.a?.cover?.id, q?.b?.cover?.id) {
         ready = false
-        if (q != null) ready = vm.crops.load(q.a.cover) != null && vm.crops.load(q.b.cover) != null
+        if (q != null) {
+            // a photo that cannot be opened any more: nobody can judge this pair
+            if (vm.crops.load(q.a.cover) == null || vm.crops.load(q.b.cover) == null) vm.skip(q.a.id, q.b.id) else ready = true
+        }
     }
     LaunchedEffect(data.questions.size) { total = maxOf(total, answered + data.questions.size) }
 

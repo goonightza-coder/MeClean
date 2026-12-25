@@ -118,12 +118,7 @@ class PeopleClusterer(private val cfg: Config = Config()) {
             groupOf[i] = g
             if (f.clear) groups[g].add(f.emb, 1)
         }
-        // a cluster with no clear face (the user put it there) is compared through its weak ones
-        val onlyWeak = BooleanArray(clusters.size) { groups[it].n == 0 }
-        for (i in faces.indices) {
-            val g = groupOf[i]
-            if (g in onlyWeak.indices && onlyWeak[g]) groups[g].add(faces[i].emb, 1)
-        }
+        // a cluster without a clear face (the user put a blurred one there) stays as it is: n = 0
 
         val personParent = IntArray(fixed.size) { it }
         fun personRoot(p: Int): Int {
