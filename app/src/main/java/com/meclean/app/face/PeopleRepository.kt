@@ -46,6 +46,9 @@ data class Person(
 /** "คนเดียวกันไหม?" [percent] = how alike, on a scale where the app joins by itself above 95. */
 data class SameQuestion(val a: Person, val b: Person, val percent: Int)
 
+/** Faces that are probably [person], the most alike first. */
+class Guess(val person: Person, val faces: List<FaceRow>)
+
 /** What the people screens show. */
 data class PeopleData(
     val loaded: Boolean = false,
@@ -61,7 +64,31 @@ data class PeopleData(
     /** Photos already looked at / not yet looked at. */
     val checked: Int = 0,
     val waiting: Int = 0,
-)
+    /** Person -> how many faces the user gave them that the last sort already used. */
+    val told: Map<Long, Int> = emptyMap(),
+) {
+    /** [unsure] in four parts: probably someone known, probably one unknown person, seen once, weak. */
+    private val parts by lazy {
+        val shown = people.associateBy { it.id }
+        val bar = PeopleClusterer.Config().guess
+        val (likely, rest) = unsure.partition { it.likely >= bar && it.guess in shown }
+        val guesses = likely.groupBy { it.guess }.map { (p, f) -> Guess(shown.getValue(p), f.sortedByDescending { it.likely }) }
+            .sortedWith(compareByDescending<Guess> { it.faces.size }.thenBy { it.person.number })
+        // a pile, or a group the user once said is somebody else
+        val alike = rest.filter { it.pile > 0 || it.cluster > 0 }.groupBy { if (it.pile > 0) it.pile.toLong() else -it.cluster }.values.filter { it.size > 1 }
+            .sortedByDescending { it.size }
+        val grouped = alike.flatMapTo(HashSet()) { l -> l.map { it.id } }
+        val (once, weak) = rest.filter { it.id !in grouped }.partition { it.clear }
+        Parts(guesses, alike, once, weak)
+    }
+
+    private class Parts(val guesses: List<Guess>, val piles: List<List<FaceRow>>, val once: List<FaceRow>, val weak: List<FaceRow>)
+
+    val guesses: List<Guess> get() = parts.guesses
+    val piles: List<List<FaceRow>> get() = parts.piles
+    val once: List<FaceRow> get() = parts.once
+    val weak: List<FaceRow> get() = parts.weak
+}
 
 enum class PeoplePhase { IDLE, WAITING, FACES, GROUPING, DONE, STOPPED, ERROR }
 
@@ -111,6 +138,10 @@ class PeopleRepository(private val app: MeCleanApp) {
     private val _progress = MutableStateFlow(PeopleProgress())
     val progress: StateFlow<PeopleProgress> = _progress.asStateFlow()
 
+    /** The other faces are being searched again after something the user said. */
+    private val _sorting = MutableStateFlow(false)
+    val sorting: StateFlow<Boolean> = _sorting.asStateFlow()
+
     val isRunning: Boolean get() = job?.isActive == true
 
     /** Also true while a stopped scan still sorts what it found. */
@@ -134,6 +165,8 @@ class PeopleRepository(private val app: MeCleanApp) {
         crops.wipe()
         db = FaceDb(app)
         edits++
+        told.clear()
+        toldUsed = emptyMap()
         prefs.edit().putBoolean("wiping", false).putBoolean("unsorted", false).remove("fullSort").apply()
     }
 
@@ -284,6 +317,7 @@ class PeopleRepository(private val app: MeCleanApp) {
     private class Snapshot(
         val edits: Int, val faces: List<FaceRow>, val embs: Map<Long, FloatArray>, val clusters: List<Map.Entry<Long, Long>>,
         val persons: List<PersonRow>, val apart: List<Pair<Long, Long>>, val days: Map<Long, Int>,
+        val refused: Map<Long, List<Long>>, val told: Map<Long, Int>,
     )
 
     /**
@@ -299,7 +333,7 @@ class PeopleRepository(private val app: MeCleanApp) {
             val s = lock.withLock {
                 val embs = db.embeddings()
                 val days = db.changedDays().apply { for ((id, d) in taken) if (d > 0) put(id, d) }
-                Snapshot(edits, db.faces().filter { it.id in embs }, embs, db.clusters().entries.toList(), db.persons(), db.apart(), days)
+                Snapshot(edits, db.faces().filter { it.id in embs }, embs, db.clusters().entries.toList(), db.persons(), db.apart(), days, db.refused(), HashMap(told))
             }
             // everything the user has not judged is sorted from scratch; in a very big album once a week
             val now = System.currentTimeMillis()
@@ -311,6 +345,7 @@ class PeopleRepository(private val app: MeCleanApp) {
                 if (edits != s.edits) false else {
                     save(s, r)
                     edits++
+                    toldUsed = s.told
                     unsorted = false
                     if (full && seesAll) prefs.edit().putInt("sorter", SORTER).putLong("fullSort", now).apply()
                     crops.keepOnly(s.faces.mapTo(HashSet()) { it.id })
@@ -329,15 +364,17 @@ class PeopleRepository(private val app: MeCleanApp) {
         val personOf = s.clusters.associate { it.key to it.value }
         // someone the user named never dissolves, even when the faces he saw then were deleted
         val withHeld = s.faces.mapNotNullTo(HashSet()) { f -> if (f.held) personOf[f.cluster] else null }
+        val shown = s.persons.filter { it.number > 0 }.mapTo(HashSet()) { it.id }
         val judged = s.apart.flatMapTo(HashSet()) { listOf(it.first, it.second) }
         val whole = s.persons.filter { (it.fixed || it.name != null || it.id in judged) && it.id !in withHeld }.mapTo(HashSet()) { it.id }
         return PeopleClusterer(PeopleClusterer.Config(threads = min(4, Runtime.getRuntime().availableProcessors()))).run(
             s.faces.map { f ->
                 val person = personOf[f.cluster]
-                val stays = !full || f.held || person in whole
+                val stays = f.held || person in whole || (!full && person in shown) // small groups may still turn out to be someone
                 PeopleClusterer.Face(
                     f.photo, s.embs.getValue(f.id), f.clear, if (stays) cIndex[f.cluster] ?: -1 else -1,
                     person?.let { pIndex[it] } ?: -1, s.days[f.photo] ?: 0,
+                    s.refused[f.id]?.mapNotNull { pIndex[it] }?.toIntArray() ?: NOBODY,
                 )
             },
             s.clusters.map { PeopleClusterer.Cluster(pIndex.getValue(it.value)) },
@@ -363,6 +400,12 @@ class PeopleRepository(private val app: MeCleanApp) {
             if (c != s.faces[i].cluster) moved.getOrPut(c) { ArrayList() }.add(s.faces[i].id)
         }
         for ((c, f) in moved) db.setCluster(d, f, c)
+        for (i in s.faces.indices) {
+            val f = s.faces[i]
+            val guess = r.guessOf[i].let { if (it >= 0) personId[it] else 0L }
+            val likely = if (guess > 0) r.guessScore[i] else 0f
+            if (f.guess != guess || f.likely != likely || f.pile != r.pileOf[i] + 1) db.setGuess(d, f.id, guess, likely, r.pileOf[i] + 1)
+        }
         d.delete("question", null, null)
         for (q in r.questions.take(MAX_QUESTIONS)) db.putQuestion(d, personId[q.personA], personId[q.personB], alike(q.score, r.joinUsed))
         db.tidy(d)
@@ -475,6 +518,7 @@ class PeopleRepository(private val app: MeCleanApp) {
                 alone = faces.groupingBy { it.photo }.eachCount().filterValues { it == 1 }.keys,
                 checked = images.count { known[it.id] == (it.dateModifiedSec to it.sizeBytes) },
                 waiting = images.count { known[it.id] != (it.dateModifiedSec to it.sizeBytes) },
+                told = toldUsed,
             )
             synchronized(answered) {
                 shownFaces = shownNow
@@ -493,13 +537,17 @@ class PeopleRepository(private val app: MeCleanApp) {
     private val answered = HashSet<Pair<Long, Long>>()
     private val assigned = HashSet<Long>()
 
+    /** Person -> faces given to them since the app was started; and what of it the last sort knew. */
+    private val told = HashMap<Long, Int>()
+    @Volatile private var toldUsed: Map<Long, Int> = emptyMap()
+
     private fun pair(a: Long, b: Long) = min(a, b) to max(a, b)
 
     /**
      * One change by the user: saved and shown at once. With [sortAgain] the other faces are sorted
      * again a little later, once for several quick changes.
      */
-    private fun change(sortAgain: Boolean = false, undo: () -> Unit = {}, block: (SQLiteDatabase) -> Unit) {
+    private fun change(sortAgain: Boolean = false, waitMs: Long = 3000, undo: () -> Unit = {}, block: (SQLiteDatabase) -> Unit) {
         scope.launch(Dispatchers.IO) {
             try {
                 lock.withLock {
@@ -519,7 +567,7 @@ class PeopleRepository(private val app: MeCleanApp) {
                 }
             }
             reload()
-            if (sortAgain && !busy) sortLater(3000)
+            if (sortAgain && !busy) sortLater(waitMs)
         }
     }
 
@@ -536,6 +584,7 @@ class PeopleRepository(private val app: MeCleanApp) {
         if (sortJob?.isActive == true) return
         sortJob = scope.launch {
             try {
+                _sorting.value = true
                 do {
                     while (true) delay((sortAt - System.currentTimeMillis()).coerceAtMost(10_000L).takeIf { it > 0 } ?: break)
                     group(show = false, stop = { sortStop })
@@ -543,6 +592,8 @@ class PeopleRepository(private val app: MeCleanApp) {
                 } while (unsorted && _enabled.value)
             } catch (e: OutOfMemoryError) {
                 // [unsorted] is still set: tried again next time
+            } finally {
+                _sorting.value = false
             }
         }
     }
@@ -626,38 +677,58 @@ class PeopleRepository(private val app: MeCleanApp) {
         for (f in db.faces()) {
             if (f.photo !in photos || personOf[f.cluster] != who) continue
             synchronized(answered) { assigned.remove(f.id) } // may be listed as unsure again
-            val p = db.newPerson(d, false)
-            db.setCluster(d, listOf(f.id), db.newCluster(d, p))
-            db.setApart(d, p, who)
-            db.hold(d, p)
+            db.refuse(d, f.id, who)
         }
         db.hold(d, who)
     }
 
+    /** Takes faces off the "unsure" screens at once; the database follows. */
+    private fun hide(faces: Collection<FaceRow>) = synchronized(answered) {
+        val ids = faces.mapTo(HashSet()) { it.id }
+        assigned.addAll(ids)
+        _data.update { d -> d.copy(unsure = d.unsure.filter { it.id !in ids }) }
+    }
+
+    private fun unhide(faces: Collection<FaceRow>) = synchronized(answered) { for (f in faces) assigned.remove(f.id) }
+
+    private fun give(d: SQLiteDatabase, faces: List<FaceRow>, target: Long) {
+        // the ids of now: a photo that was read again meanwhile has new faces
+        val here = db.faces().mapTo(HashSet()) { it.id }
+        val ids = faces.map { it.id }.filter { it in here }
+        if (ids.isEmpty()) return
+        db.setCluster(d, ids, db.newCluster(d, target))
+        d.execSQL("UPDATE person SET fixed=1 WHERE id=$target")
+        db.hold(d, target)
+        told.merge(target, ids.size, Int::plus)
+    }
+
     /**
-     * An unsure face gets its person. [person] null = someone new called [name]. The few faces that
-     * were found to be the same as this one come along, unless they were given to someone already.
+     * Unsure faces get their person. [person] null = someone new called [name]. They become examples
+     * for this person, and the faces that are left are compared with everybody again.
      */
-    fun assign(face: FaceRow, person: Long?, name: String = "") {
-        synchronized(answered) {
-            assigned.add(face.id)
-            _data.update { d -> d.copy(unsure = d.unsure.filter { it.id != face.id }) }
-        }
-        change(sortAgain = true, undo = { assigned.remove(face.id) }) { d ->
-            val f = db.faces().firstOrNull { it.id == face.id } ?: return@change
+    fun assign(faces: List<FaceRow>, person: Long?, name: String = "") {
+        if (faces.isEmpty()) return
+        hide(faces)
+        change(sortAgain = true, waitMs = SOON, undo = { unhide(faces) }) { d ->
             val target = person?.let { db.resolve(d, it) } ?: db.newPerson(d, true).also {
                 d.execSQL("UPDATE person SET name=? WHERE id=?", arrayOf<Any?>(name.trim().take(40).ifEmpty { null }, it))
             }
-            val persons = db.persons().associateBy { it.id }
-            if (target !in persons) return@change
-            val now = persons[db.clusters()[f.cluster]]
-            when {
-                now?.id == target -> Unit
-                now != null && !now.fixed && now.name == null && now.number == 0 -> db.mergePersons(d, now.id, target)
-                else -> db.setCluster(d, listOf(f.id), db.newCluster(d, target))
+            if (db.persons().any { it.id == target }) give(d, faces, target)
+        }
+    }
+
+    /** The answer to "probably [person]": [yes] are, [no] are not. */
+    fun confirm(person: Long, yes: List<FaceRow>, no: List<FaceRow>) {
+        if (yes.isEmpty() && no.isEmpty()) return
+        hide(yes + no)
+        change(sortAgain = true, waitMs = SOON, undo = { unhide(yes + no) }) { d ->
+            val target = db.resolve(d, person)
+            if (db.persons().any { it.id == target }) {
+                val here = db.faces().mapTo(HashSet()) { it.id }
+                for (f in no) if (f.id in here) db.refuse(d, f.id, target)
+                give(d, yes, target)
             }
-            d.execSQL("UPDATE person SET fixed=1 WHERE id=$target")
-            db.hold(d, target)
+            unhide(no) // unsure again, among the others
         }
     }
 
@@ -685,11 +756,12 @@ class PeopleRepository(private val app: MeCleanApp) {
         private const val MAX_QUESTIONS = 10
 
         /** Raised when PeopleClusterer changes so much that every album should be sorted again. */
-        private const val SORTER = 2
+        private const val SORTER = 3
         private const val FULL_SORT = 15_000
 
-        /** A person is shown from this many photos on. */
-        private const val SHOWN = 3
+        private const val SHOWN = PeopleClusterer.SHOWN
+        private const val SOON = 700L
+        private val NOBODY = IntArray(0)
         private const val MIN_SIZE = 20f
 
         // A clear face may start a person. Limits measured with tools/face.

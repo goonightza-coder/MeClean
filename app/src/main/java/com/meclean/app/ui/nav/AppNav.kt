@@ -23,9 +23,12 @@ import androidx.navigation.navArgument
 import com.meclean.app.ui.MainViewModel
 import com.meclean.app.ui.PeopleViewModel
 import com.meclean.app.ui.screens.AskPeopleScreen
+import com.meclean.app.ui.screens.GuessPeopleScreen
 import com.meclean.app.ui.screens.PeopleScreen
+import com.meclean.app.ui.screens.PickFacesScreen
 import com.meclean.app.ui.screens.PersonScreen
 import com.meclean.app.ui.screens.UnsurePeopleScreen
+import com.meclean.app.ui.screens.WhoIsScreen
 import com.meclean.app.ui.Permissions
 import com.meclean.app.ui.UiEvent
 import com.meclean.app.clean.CleanKind
@@ -163,10 +166,30 @@ fun AppNav() {
         }
         composable("person/{ids}", arguments = listOf(navArgument("ids") { type = NavType.StringType })) { entry ->
             val ids = remember(entry) { entry.arguments?.getString("ids").orEmpty().split(",").mapNotNull { it.toLongOrNull() } }
-            PersonScreen(vm = people, ids = ids, onBack = { nav.popBackStack("people", false) })
+            PersonScreen(
+                vm = people, ids = ids, onBack = { nav.popBackStack("people", false) },
+                onGuess = { id -> nav.navigate("peopleGuess/$id") { launchSingleTop = true } },
+            )
         }
         composable("peopleAsk") { AskPeopleScreen(vm = people, onBack = { nav.popBackStack("people", false) }) }
-        composable("peopleUnsure") { UnsurePeopleScreen(vm = people, onBack = { nav.popBackStack("people", false) }) }
+        composable("peopleUnsure") {
+            UnsurePeopleScreen(
+                vm = people, onBack = { nav.popBackStack("people", false) },
+                onGuess = { id -> nav.navigate("peopleGuess/$id") { launchSingleTop = true } },
+                onPick = { which -> nav.navigate("peoplePick/$which") { launchSingleTop = true } },
+            )
+        }
+        // opened from two places: goes back to where it came from, and only once
+        composable("peopleGuess/{id}", arguments = listOf(navArgument("id") { type = NavType.LongType })) { entry ->
+            GuessPeopleScreen(vm = people, person = entry.arguments?.getLong("id") ?: 0L, onBack = { nav.popBackStack("peopleGuess/{id}", true) })
+        }
+        composable("peoplePick/{which}", arguments = listOf(navArgument("which") { type = NavType.StringType })) { entry ->
+            PickFacesScreen(
+                vm = people, which = entry.arguments?.getString("which").orEmpty(), onBack = { nav.popBackStack("peopleUnsure", false) },
+                onWho = { nav.navigate("peopleWho") { launchSingleTop = true } },
+            )
+        }
+        composable("peopleWho") { WhoIsScreen(vm = people, onBack = { nav.popBackStack("peopleWho", true) }) }
         composable("clean") {
             CleanScreen(
                 vm = vm,

@@ -21,6 +21,11 @@ class FaceRow(
     val cluster: Long,
     /** The user has seen it with this person and named, joined or judged them: never moved again. */
     val held: Boolean = false,
+    /** For a face that is nobody's: the person it looks most like (0 = none) and how much. */
+    val guess: Long = 0,
+    val likely: Float = 0f,
+    /** Faces that are nobody's but probably one person share this number; 0 = alone. */
+    val pile: Int = 0,
 )
 
 class PersonRow(
@@ -35,7 +40,7 @@ class PersonRow(
 class QuestionRow(val a: Long, val b: Long, val score: Float)
 
 /** Everything the face feature knows. App-private, not backed up, removed by [wipe]. */
-class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NAME, null, 2) {
+class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NAME, null, 3) {
     init {
         setWriteAheadLoggingEnabled(true)
     }
@@ -54,13 +59,15 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
         db.execSQL("CREATE TABLE moved(old INTEGER PRIMARY KEY NOT NULL, new INTEGER NOT NULL)")
         db.execSQL(
             "CREATE TABLE face(id INTEGER PRIMARY KEY AUTOINCREMENT, photo INTEGER NOT NULL, l REAL, t REAL, r REAL, b REAL, " +
-                "quality REAL NOT NULL, clear INTEGER NOT NULL, emb BLOB NOT NULL, cluster INTEGER NOT NULL DEFAULT 0, held INTEGER NOT NULL DEFAULT 0)"
+                "quality REAL NOT NULL, clear INTEGER NOT NULL, emb BLOB NOT NULL, cluster INTEGER NOT NULL DEFAULT 0, held INTEGER NOT NULL DEFAULT 0, " +
+                "guess INTEGER NOT NULL DEFAULT 0, likely REAL NOT NULL DEFAULT 0, pile INTEGER NOT NULL DEFAULT 0)"
         )
         db.execSQL("CREATE INDEX face_photo ON face(photo)")
         db.execSQL("CREATE TABLE cluster(id INTEGER PRIMARY KEY AUTOINCREMENT, person INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE person(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, fixed INTEGER NOT NULL DEFAULT 0, number INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE TABLE apart(a INTEGER NOT NULL, b INTEGER NOT NULL, PRIMARY KEY(a, b))")
         db.execSQL("CREATE TABLE question(a INTEGER NOT NULL, b INTEGER NOT NULL, score REAL NOT NULL, PRIMARY KEY(a, b))")
+        db.execSQL(REFUSED)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -71,6 +78,20 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
                 "UPDATE face SET held=1 WHERE cluster IN (SELECT id FROM cluster WHERE person IN " +
                     "(SELECT id FROM person WHERE fixed=1 UNION SELECT a FROM apart UNION SELECT b FROM apart))"
             )
+        }
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE face ADD COLUMN guess INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE face ADD COLUMN likely REAL NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE face ADD COLUMN pile INTEGER NOT NULL DEFAULT 0")
+            db.execSQL(REFUSED)
+            // "not this person" used to make a person of one face; now the face only remembers it,
+            // so it can be found for somebody else
+            val single = "SELECT c.person FROM face f JOIN cluster c ON c.id=f.cluster JOIN person p ON p.id=c.person " +
+                "WHERE p.fixed=0 AND p.name IS NULL AND p.number=0 GROUP BY c.person HAVING COUNT(*)=1"
+            for ((me, other) in listOf("a" to "b", "b" to "a")) db.execSQL(
+                "INSERT OR IGNORE INTO refused(face, person) SELECT f.id, x.$other FROM apart x JOIN cluster c ON c.person=x.$me JOIN face f ON f.cluster=c.id WHERE x.$me IN ($single)"
+            )
+            db.execSQL("UPDATE face SET cluster=0, held=0 WHERE id IN (SELECT face FROM refused)")
         }
     }
 
@@ -92,11 +113,12 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
 
     fun faces(): List<FaceRow> {
         val out = ArrayList<FaceRow>()
-        readableDatabase.rawQuery("SELECT id, photo, l, t, r, b, quality, clear, cluster, held FROM face ORDER BY id", null).use { c ->
+        readableDatabase.rawQuery("SELECT id, photo, l, t, r, b, quality, clear, cluster, held, guess, likely, pile FROM face ORDER BY id", null).use { c ->
             while (c.moveToNext()) out.add(
                 FaceRow(
                     c.getLong(0), c.getLong(1), c.getFloat(2), c.getFloat(3), c.getFloat(4), c.getFloat(5),
                     c.getFloat(6), c.getInt(7) != 0, c.getLong(8), c.getInt(9) != 0,
+                    c.getLong(10), c.getFloat(11), c.getInt(12),
                 )
             )
         }
@@ -146,6 +168,25 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
         return out
     }
 
+    /** Face -> the persons the user said it is not. */
+    fun refused(): Map<Long, List<Long>> {
+        val out = HashMap<Long, ArrayList<Long>>()
+        readableDatabase.rawQuery("SELECT face, person FROM refused", null).use { c ->
+            while (c.moveToNext()) out.getOrPut(c.getLong(0)) { ArrayList() }.add(c.getLong(1))
+        }
+        return out
+    }
+
+    /** "Not this person": the face leaves, and is nobody's until the next sort. */
+    fun refuse(db: SQLiteDatabase, face: Long, person: Long) {
+        db.execSQL("INSERT OR IGNORE INTO refused(face, person) VALUES($face, $person)")
+        db.execSQL("UPDATE face SET cluster=0, held=0, guess=0, likely=0, pile=0 WHERE id=$face")
+    }
+
+    /** What the sorting thinks about a face that is nobody's; see [FaceRow.guess]. */
+    fun setGuess(db: SQLiteDatabase, face: Long, person: Long, likely: Float, pile: Int) =
+        db.execSQL("UPDATE face SET guess=?, likely=?, pile=? WHERE id=?", arrayOf<Any?>(person, likely, pile, face))
+
     fun questions(): List<QuestionRow> {
         val out = ArrayList<QuestionRow>()
         readableDatabase.rawQuery("SELECT a, b, score FROM question ORDER BY score DESC", null).use { c ->
@@ -162,10 +203,10 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
      * user said about it is lost.
      */
     fun putPhoto(photo: Long, modified: Long, size: Long, faces: List<NewFace>) = tx { db ->
-        class Before(val emb: FloatArray, val cluster: Long, val held: Int)
+        class Before(val id: Long, val emb: FloatArray, val cluster: Long, val held: Int, val guess: Long, val likely: Float, val pile: Int)
         val before = ArrayList<Before>()
-        db.rawQuery("SELECT emb, cluster, held FROM face WHERE photo=$photo AND cluster>0", null).use { c ->
-            while (c.moveToNext()) unpack(c.getBlob(0))?.let { before.add(Before(it, c.getLong(1), c.getInt(2))) }
+        db.rawQuery("SELECT emb, cluster, held, id, guess, likely, pile FROM face WHERE photo=$photo", null).use { c ->
+            while (c.moveToNext()) unpack(c.getBlob(0))?.let { before.add(Before(c.getLong(3), it, c.getLong(1), c.getInt(2), c.getLong(4), c.getFloat(5), c.getInt(6))) }
         }
         fun known(f: NewFace): Before? {
             val best = before.maxByOrNull { PeopleClusterer.dot(it.emb, f.emb) } ?: return null
@@ -180,20 +221,27 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
             put("modified", modified)
             put("size", size)
         }, SQLiteDatabase.CONFLICT_REPLACE)
-        for (f in faces) db.insertOrThrow("face", null, ContentValues().apply {
-            put("photo", photo)
-            put("l", f.box.left / f.width)
-            put("t", f.box.top / f.height)
-            put("r", f.box.right / f.width)
-            put("b", f.box.bottom / f.height)
-            put("quality", f.quality)
-            put("clear", if (f.clear) 1 else 0)
-            known(f)?.let {
-                put("cluster", it.cluster)
-                put("held", it.held)
-            }
-            put("emb", ByteBuffer.allocate(f.emb.size * 4).order(ByteOrder.LITTLE_ENDIAN).also { b -> f.emb.forEach { b.putFloat(it) } }.array())
-        })
+        for (f in faces) {
+            val old = known(f)
+            val id = db.insertOrThrow("face", null, ContentValues().apply {
+                put("photo", photo)
+                put("l", f.box.left / f.width)
+                put("t", f.box.top / f.height)
+                put("r", f.box.right / f.width)
+                put("b", f.box.bottom / f.height)
+                put("quality", f.quality)
+                put("clear", if (f.clear) 1 else 0)
+                if (old != null) {
+                    put("cluster", old.cluster)
+                    put("held", old.held)
+                    put("guess", old.guess)
+                    put("likely", old.likely)
+                    put("pile", old.pile)
+                }
+                put("emb", ByteBuffer.allocate(f.emb.size * 4).order(ByteOrder.LITTLE_ENDIAN).also { b -> f.emb.forEach { b.putFloat(it) } }.array())
+            })
+            if (old != null) db.execSQL("UPDATE refused SET face=$id WHERE face=${old.id}")
+        }
     }
 
     /**
@@ -259,6 +307,9 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
         }
         db.execSQL("DELETE FROM apart WHERE a=$from OR b=$from")
         for (o in others) setApart(db, into, o)
+        db.execSQL("INSERT OR IGNORE INTO refused(face, person) SELECT face, $into FROM refused WHERE person=$from")
+        db.execSQL("DELETE FROM refused WHERE person=$from")
+        db.execSQL("UPDATE face SET guess=$into WHERE guess=$from")
         val asked = ArrayList<Pair<Long, Float>>()
         db.rawQuery("SELECT a, b, score FROM question WHERE a=$from OR b=$from", null).use { c ->
             while (c.moveToNext()) asked.add((if (c.getLong(0) == from) c.getLong(1) else c.getLong(0)) to c.getFloat(2))
@@ -287,6 +338,9 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
         db.execSQL("DELETE FROM cluster WHERE id NOT IN (SELECT DISTINCT cluster FROM face)")
         db.execSQL("DELETE FROM person WHERE name IS NULL AND id NOT IN (SELECT person FROM cluster)")
         db.execSQL("DELETE FROM apart WHERE a NOT IN (SELECT id FROM person) OR b NOT IN (SELECT id FROM person)")
+        db.execSQL("DELETE FROM refused WHERE face NOT IN (SELECT id FROM face) OR person NOT IN (SELECT id FROM person)")
+        // the user changed his mind: joined the two, or gave the face to that person after all
+        db.execSQL("DELETE FROM refused WHERE EXISTS (SELECT 1 FROM face f JOIN cluster c ON c.id=f.cluster WHERE f.id=refused.face AND c.person=refused.person)")
         db.execSQL("DELETE FROM question WHERE a NOT IN (SELECT person FROM cluster) OR b NOT IN (SELECT person FROM cluster)")
     }
 
@@ -305,6 +359,9 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
     companion object {
         private const val NAME = "people.db"
         private const val MAX_TRIES = 3
+
+        /** Faces the user took out: this face is not this person. */
+        private const val REFUSED = "CREATE TABLE refused(face INTEGER NOT NULL, person INTEGER NOT NULL, PRIMARY KEY(face, person))"
 
         /** The same face in the same photo, read twice. Different people of one photo are far below. */
         private const val SAME_FACE = 0.8f

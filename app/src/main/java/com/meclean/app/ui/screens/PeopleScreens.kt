@@ -21,12 +21,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -52,12 +55,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -87,6 +93,9 @@ import java.util.Date
 import java.util.Locale
 
 private fun num(n: Int): String = String.format(Locale.US, "%,d", n)
+
+/** The name inside a Thai sentence: "คนที่ 3" needs its spaces, a name does not. */
+private val Person.inText: String get() = name ?: " $label "
 
 /** Round picture of one face, cut from its photo. */
 @Composable
@@ -296,7 +305,7 @@ fun PeopleScreen(
                 }
                 if (data.unsure.isNotEmpty() && tab == PeopleTab.MOST) wide("unsure") {
                     RowCard(onClick = onUnsure) {
-                        Line("ยังไม่แน่ใจว่าเป็นใคร", "${num(data.unsure.size)} ใบหน้า · เจอแค่ 1–2 รูป เล็ก เบลอ หรือหันข้าง", Modifier.weight(1f))
+                        Line("ยังไม่แน่ใจว่าเป็นใคร", "${num(data.unsure.size)} ใบหน้า · " + data.guesses.sumOf { it.faces.size }.let { if (it > 0) "${num(it)} หน้าน่าจะเป็นคนที่รู้จัก" else "เจอแค่ 1–2 รูป เล็ก เบลอ หรือหันข้าง" }, Modifier.weight(1f))
                         Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = p.muted)
                     }
                 }
@@ -380,7 +389,7 @@ private fun Intro(allowed: Boolean, onBack: () -> Unit, onStart: () -> Unit) {
 /** Photos of one person, or the photos several people share. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun PersonScreen(vm: PeopleViewModel, ids: List<Long>, onBack: () -> Unit) {
+fun PersonScreen(vm: PeopleViewModel, ids: List<Long>, onBack: () -> Unit, onGuess: (Long) -> Unit) {
     val data by vm.data.collectAsStateWithLifecycle()
     val ctx = LocalContext.current
     val who = ids.mapNotNull { id -> data.people.firstOrNull { it.id == id } }
@@ -417,12 +426,19 @@ fun PersonScreen(vm: PeopleViewModel, ids: List<Long>, onBack: () -> Unit) {
             photos.groupBy { f.format(Date(data.photos[it]?.dateTakenMs ?: 0L)) }
         }
         Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) {
-                    BackHeader(who.joinToString(" + ") { it.label }, "${num(all.size)} รูป" + years(all, data), onBack)
-                }
-                if (one != null) {
-                    FaceAvatar(one.cover, 52.dp, Modifier.padding(start = 8.dp))
+            BackHeader(who.joinToString(" + ") { it.label }, "${num(all.size)} รูป" + years(all, data), onBack) {
+                if (one != null) FaceAvatar(one.cover, 56.dp)
+            }
+            val guess = if (one != null) data.guesses.firstOrNull { it.person.id == one.id } else null
+            if (guess != null) Box(Modifier.padding(bottom = 10.dp)) {
+                RowCard(onClick = { onGuess(guess.person.id) }, highlight = true) {
+                    FaceStack(guess.faces.take(2), 40.dp)
+                    val told = data.told[guess.person.id] ?: 0
+                    Line(
+                        "น่าจะเป็น${guess.person.inText}อีก ${num(guess.faces.size)} หน้า",
+                        if (told > 0) "เจอเพิ่มจาก ${num(told)} หน้าที่เพิ่งบอก" else "ยืนยันทีเดียวได้ทั้งหมด", Modifier.weight(1f),
+                    )
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = p.muted)
                 }
             }
             Row(
@@ -547,25 +563,22 @@ private fun NameDialog(who: Person, data: PeopleData, onDismiss: () -> Unit, onN
 }
 
 @Composable
-private fun PickPersonDialog(title: String, people: List<Person>, onDismiss: () -> Unit, extra: @Composable () -> Unit = {}, onPick: (Person) -> Unit) {
+private fun PickPersonDialog(title: String, people: List<Person>, onDismiss: () -> Unit, onPick: (Person) -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title, fontSize = 18.sp) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                extra()
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(3), modifier = Modifier.fillMaxWidth().heightIn(max = 330.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(people, key = { it.id }) { who ->
-                        Column(
-                            Modifier.clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button) { onPick(who) }.padding(4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            FaceAvatar(who.cover, 62.dp)
-                            Text(who.label, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(3), modifier = Modifier.fillMaxWidth().heightIn(max = 330.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(people, key = { it.id }) { who ->
+                    Column(
+                        Modifier.clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button) { onPick(who) }.padding(4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        FaceAvatar(who.cover, 62.dp)
+                        Text(who.label, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -650,50 +663,282 @@ fun AskPeopleScreen(vm: PeopleViewModel, onBack: () -> Unit) {
     }
 }
 
-/** Faces that belong to nobody shown. Tap one to say who it is. */
+/** A face that can be ticked. [off] = the user said it is not this person. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun UnsurePeopleScreen(vm: PeopleViewModel, onBack: () -> Unit) {
+private fun PickFace(face: FaceRow, size: Dp, on: Boolean, onOpen: () -> Unit, off: Boolean = false, onClick: () -> Unit) {
+    Box(
+        Modifier.semantics { selected = on }.clip(RoundedCornerShape(size / 2))
+            .combinedClickable(role = Role.Checkbox, onLongClickLabel = "ดูรูปเต็ม", onLongClick = onOpen, onClick = onClick),
+    ) {
+        FaceAvatar(face, size, Modifier.alpha(if (off) 0.35f else 1f), selected = on)
+        if (on) Tick(Modifier.align(Alignment.BottomEnd))
+    }
+}
+
+@Composable
+private fun TextLink(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val p = LocalPalette.current
+    Box(
+        modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) { Text(text, color = p.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+}
+
+/** Faces that belong to nobody shown, in piles: first those one tap can settle. */
+@Composable
+fun UnsurePeopleScreen(vm: PeopleViewModel, onBack: () -> Unit, onGuess: (Long) -> Unit, onPick: (String) -> Unit) {
     val data by vm.data.collectAsStateWithLifecycle()
-    var open by remember { mutableStateOf<FaceRow?>(null) }
-    val ctx = LocalContext.current
+    val sorting by vm.sorting.collectAsStateWithLifecycle()
+    var all by rememberSaveable { mutableStateOf(false) }
     OnResume { vm.refresh() }
     ScreenBackground {
         val p = LocalPalette.current
         Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
-            BackHeader("ยังไม่แน่ใจว่าเป็นใคร", "${num(data.unsure.size)} ใบหน้า · แตะเพื่อบอกว่าเป็นใคร", onBack)
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(4), modifier = Modifier.weight(1f).fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(vertical = 8.dp),
-            ) {
-                items(data.unsure, key = { it.id }) { f ->
-                    Box(Modifier.clip(CircleShape).clickable(role = Role.Button) { open = f }) { FaceAvatar(f, 74.dp) }
+            BackHeader("ยังไม่แน่ใจว่าเป็นใคร", "${num(data.unsure.size)} ใบหน้า · " + if (sorting) "กำลังหาเพิ่มจากที่เพิ่งบอก" else "แยกกองให้แล้ว", onBack)
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = 4.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+                val guesses = data.guesses
+                if (guesses.isNotEmpty()) GlassCard(Modifier.fillMaxWidth(), corner = 18.dp, padding = 14.dp) {
+                    Line("น่าจะเป็นคนที่รู้จัก", "ยืนยันทีเดียวได้ทั้งคน")
+                    for (g in if (all) guesses else guesses.take(FEW)) Row(
+                        Modifier.fillMaxWidth().padding(top = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FaceAvatar(g.person.cover, 46.dp)
+                        Line(g.person.label, "อีก ${num(g.faces.size)} หน้า", Modifier.weight(1f))
+                        OutlineButton("ตรวจ", onClick = { onGuess(g.person.id) })
+                    }
+                    if (!all && guesses.size > FEW) TextLink("ดูอีก ${guesses.size - FEW} คน", { all = true }, Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp))
                 }
-            }
-            if (data.unsure.isEmpty()) Text(if (data.loaded) "ไม่มีแล้ว" else "กำลังโหลด", color = p.muted, fontSize = 14.sp, modifier = Modifier.padding(24.dp))
-        }
-        open?.let { f ->
-            var name by remember(f.id) { mutableStateOf("") }
-            PickPersonDialog(
-                "คนนี้คือใคร?", data.people, onDismiss = { open = null },
-                extra = {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        FaceAvatar(f, 72.dp)
-                        TextButton(onClick = { data.photos[f.photo]?.let { openExternally(ctx, it) } }) { Text("ดูรูปเต็ม") }
+                if (data.piles.isNotEmpty()) RowCard(onClick = { onPick("piles") }) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Line("จับกลุ่มได้ ยังไม่มีชื่อ", "${num(data.piles.size)} กลุ่ม · ${num(data.piles.sumOf { it.size })} หน้า")
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { for (l in data.piles.take(4)) FaceAvatar(l[0], 52.dp) }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(name, onValueChange = { name = it.take(40) }, singleLine = true, placeholder = { Text("คนใหม่ชื่อ...") }, modifier = Modifier.weight(1f))
-                        TextButton(enabled = name.isNotBlank(), onClick = {
-                            val same = data.people.firstOrNull { it.name.equals(name.trim(), ignoreCase = true) }
-                            vm.assign(f, same?.id, name)
-                            open = null
-                        }) { Text("บันทึก") }
-                    }
-                },
-            ) { who ->
-                vm.assign(f, who.id)
-                open = null
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = p.muted)
+                }
+                if (data.once.isNotEmpty()) RowCard(onClick = { onPick("once") }) {
+                    Line("เจอครั้งเดียว", "${num(data.once.size)} หน้า · มักเป็นคนแปลกหน้า", Modifier.weight(1f))
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = p.muted)
+                }
+                if (data.weak.isNotEmpty()) RowCard(onClick = { onPick("weak") }) {
+                    Line("เล็กหรือเบลอมาก", "${num(data.weak.size)} หน้า · ไม่ต้องทำอะไรก็ได้", Modifier.weight(1f))
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = p.muted)
+                }
+                if (data.unsure.isEmpty()) Text(if (data.loaded) "ไม่มีแล้ว" else "กำลังโหลด", color = p.muted, fontSize = 14.sp, modifier = Modifier.padding(24.dp))
             }
         }
     }
+}
+
+private const val FEW = 3
+
+/** "น่าจะเป็นแม่อีก 14 หน้า": everything is ticked, the user takes out what is wrong. */
+@Composable
+fun GuessPeopleScreen(vm: PeopleViewModel, person: Long, onBack: () -> Unit) {
+    val data by vm.data.collectAsStateWithLifecycle()
+    val ctx = LocalContext.current
+    // what is on the screen stays, also when the faces are sorted again meanwhile
+    var ids by rememberSaveable { mutableStateOf<List<Long>?>(null) }
+    var off by rememberSaveable { mutableStateOf(listOf<Long>()) }
+    val now = data.guesses.firstOrNull { it.person.id == person }
+    LaunchedEffect(data.loaded, now == null) {
+        if (ids == null && data.loaded) if (now == null) onBack() else ids = now.faces.map { it.id }
+    }
+    val faces = remember(data, ids) {
+        val open = data.unsure.associateBy { it.id }
+        ids.orEmpty().mapNotNull { open[it] }
+    }
+    val who = data.people.firstOrNull { it.id == person }
+    var sent by remember { mutableStateOf(false) }
+    // the person was joined to another one, or somebody else got all these faces
+    LaunchedEffect(data) { if (ids != null && data.loaded && (who == null || faces.isEmpty())) onBack() }
+    ScreenBackground {
+        val p = LocalPalette.current
+        if (who == null || ids == null) return@ScreenBackground
+        val yes = faces.filter { it.id !in off }
+        Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
+            BackHeader("น่าจะเป็น${who.inText}อีก ${num(faces.size)} หน้า", "แตะหน้าที่ไม่ใช่ออก แล้วกดยืนยัน", onBack)
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(4), modifier = Modifier.weight(1f).fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(vertical = 8.dp),
+            ) {
+                items(faces, key = { it.id }) { f ->
+                    val on = f.id !in off
+                    Box(contentAlignment = Alignment.Center) {
+                        PickFace(f, 78.dp, on, { data.photos[f.photo]?.let { openExternally(ctx, it) } }, off = !on) { off = if (on) off + f.id else off - f.id }
+                    }
+                }
+                item(key = "note", span = { GridItemSpan(maxLineSpan) }) {
+                    NoteBox("หน้าที่แตะออก แอปจะจำว่าไม่ใช่${who.inText.trimEnd()} หน้าที่ยืนยัน แอปจะใช้เป็นตัวอย่างหา${who.inText}รอบต่อไป กดค้างที่หน้าเพื่อดูรูปเต็ม", Modifier.fillMaxWidth())
+                }
+            }
+            PrimaryButton(
+                if (yes.isEmpty()) "ไม่ใช่${who.inText}สักหน้า" else if (yes.size == faces.size) "ใช่ทั้ง ${num(yes.size)} หน้า" else "ใช่ ${num(yes.size)} หน้านี้",
+                onClick = {
+                    sent = true
+                    vm.confirm(person, yes, faces.filter { it.id in off })
+                    if (yes.isNotEmpty()) Toast.makeText(ctx, "เพิ่มให้${who.inText.trimEnd()} ${yes.size} หน้าแล้ว กำลังหาเพิ่ม", Toast.LENGTH_SHORT).show()
+                    onBack()
+                },
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp), enabled = faces.isNotEmpty() && !sent,
+            )
+            Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
+                Text(
+                    "ไว้ทีหลัง", color = p.muted, fontSize = 15.sp,
+                    modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClick = onBack).padding(12.dp),
+                )
+            }
+        }
+    }
+}
+
+/** Choose any number of faces, or a whole pile at once, then say who it is. [which] = piles, once or weak. */
+@Composable
+fun PickFacesScreen(vm: PeopleViewModel, which: String, onBack: () -> Unit, onWho: () -> Unit) {
+    val data by vm.data.collectAsStateWithLifecycle()
+    val ctx = LocalContext.current
+    var picked by rememberSaveable { mutableStateOf(listOf<Long>()) }
+    var open by rememberSaveable { mutableStateOf(listOf<Long>()) } // long piles shown whole, by their first face
+    OnResume { vm.refresh() }
+    val piles = if (which == "piles") data.piles else emptyList()
+    val others = when (which) {
+        "piles" -> data.once + data.weak
+        "once" -> data.once
+        else -> data.weak
+    }
+    val set = remember(picked) { picked.toHashSet() }
+    val chosen = remember(data, picked) { data.unsure.filter { it.id in set } }
+    fun toggle(f: FaceRow) { picked = if (f.id in set) picked - f.id else picked + f.id }
+    val show: (FaceRow) -> Unit = { f -> data.photos[f.photo]?.let { openExternally(ctx, it) } }
+
+    ScreenBackground {
+        val p = LocalPalette.current
+        Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
+            BackHeader(
+                when (which) { "piles" -> "จับกลุ่มได้ ยังไม่มีชื่อ"; "once" -> "เจอครั้งเดียว"; else -> "เล็กหรือเบลอมาก" },
+                (if (which == "piles") "${num(piles.size)} กลุ่ม" else "${num(others.size)} หน้า") + " · แตะเลือกได้หลายหน้า · กดค้างดูรูปเต็ม", onBack,
+            )
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(11.dp), contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp)) {
+                items(piles, key = { "g${it[0].id}" }) { l ->
+                    GlassCard(Modifier.fillMaxWidth(), corner = 18.dp, padding = 12.dp) {
+                        val whole = l.all { it.id in set }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Line("น่าจะเป็นคนเดียวกัน", "${num(l.size)} หน้า", Modifier.weight(1f))
+                            TextLink(if (whole) "ยกเลิกกลุ่ม" else "เลือกทั้งกลุ่ม", {
+                                val here = l.mapTo(HashSet()) { it.id }
+                                picked = picked.filter { it !in here } + if (whole) emptyList() else l.map { it.id }
+                            })
+                        }
+                        val long = l.size > ROWS * 4 && l[0].id !in open
+                        for (row in (if (long) l.take(ROWS * 4) else l).chunked(4)) FaceLine(row, set, show, ::toggle)
+                        if (long) TextLink("ดูอีก ${num(l.size - ROWS * 4)} หน้า", { open = open + l[0].id }, Modifier.align(Alignment.CenterHorizontally))
+                    }
+                }
+                if (piles.isNotEmpty() && others.isNotEmpty()) item(key = "others") {
+                    Text("ใบหน้าอื่นๆ", color = p.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
+                }
+                items(others.chunked(4), key = { "o${it[0].id}" }) { row -> FaceLine(row, set, show, ::toggle) }
+                if (piles.isEmpty() && others.isEmpty()) item(key = "none") {
+                    Text(if (data.loaded) "ไม่มีแล้ว" else "กำลังโหลด", color = p.muted, fontSize = 14.sp, modifier = Modifier.padding(24.dp))
+                }
+            }
+            if (chosen.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlineButton("ยกเลิก", onClick = { picked = emptyList() }, modifier = Modifier.weight(1f))
+                PrimaryButton("${num(chosen.size)} หน้านี้คือใคร?", onClick = {
+                    vm.chosen = chosen
+                    onWho()
+                }, modifier = Modifier.weight(1.5f))
+            }
+        }
+    }
+}
+
+private const val ROWS = 3
+
+@Composable
+private fun FaceLine(row: List<FaceRow>, picked: Set<Long>, onOpen: (FaceRow) -> Unit, onClick: (FaceRow) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        for (f in row) Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            PickFace(f, 70.dp, f.id in picked, { onOpen(f) }) { onClick(f) }
+        }
+        repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+    }
+}
+
+/** "5 หน้านี้คือใคร?" for the faces chosen on the screen before. */
+@Composable
+fun WhoIsScreen(vm: PeopleViewModel, onBack: () -> Unit) {
+    val data by vm.data.collectAsStateWithLifecycle()
+    val ctx = LocalContext.current
+    val faces = remember { vm.chosen }
+    var sent by remember { mutableStateOf(false) } // a second tap while the screen closes counts for nothing
+    var name by rememberSaveable { mutableStateOf("") }
+    // the app was closed in between: there is nothing to ask about any more
+    LaunchedEffect(Unit) { if (faces.isEmpty()) onBack() }
+    ScreenBackground {
+        val p = LocalPalette.current
+        if (faces.isEmpty()) return@ScreenBackground
+        fun done(who: Person?, called: String = "") {
+            if (sent) return
+            sent = true
+            vm.assign(faces, who?.id, called)
+            Toast.makeText(ctx, "เพิ่มให้${who?.inText?.trimEnd() ?: called.trim()} ${faces.size} หน้าแล้ว กำลังหาเพิ่ม", Toast.LENGTH_SHORT).show()
+            onBack()
+        }
+        val best = remember(data.people) {
+            val votes = HashMap<Long, Float>()
+            for (f in faces) if (f.guess > 0) votes.merge(f.guess, f.likely, Float::plus)
+            votes.entries.sortedByDescending { it.value }.firstNotNullOfOrNull { e -> data.people.firstOrNull { it.id == e.key && e.value > 0f } }
+        }
+        val rest = remember(data.people, best) { data.people.filter { it.id != best?.id }.sortedBy { it.name == null } }
+        Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 18.dp)) {
+            BackHeader("${num(faces.size)} หน้านี้คือใคร?", "เลือกคน หรือพิมพ์ชื่อใหม่", onBack)
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(3), modifier = Modifier.weight(1f).fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp),
+            ) {
+                val wide: (String, @Composable () -> Unit) -> Unit = { key, c -> item(key = key, span = { GridItemSpan(maxLineSpan) }) { c() } }
+                wide("faces") {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        FaceStack(faces.take(6), 62.dp)
+                        if (faces.size == 1) TextButton(onClick = { data.photos[faces[0].photo]?.let { openExternally(ctx, it) } }) { Text("ดูรูปเต็ม") }
+                    }
+                }
+                if (best != null) {
+                    wide("t1") { Heading("น่าจะเป็น") }
+                    wide("best") {
+                        val shape = RoundedCornerShape(18.dp)
+                        Row(
+                            Modifier.fillMaxWidth().clip(shape).background(p.card).border(BorderStroke(2.dp, p.accent), shape).padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            FaceAvatar(best.cover, 56.dp)
+                            Line(best.label, "${num(best.photos.size)} รูป · คล้ายที่สุด", Modifier.weight(1f))
+                            PrimaryButton("ใช่", onClick = { done(best) })
+                        }
+                    }
+                }
+                if (rest.isNotEmpty()) wide("t2") { Heading(if (best != null) "คนอื่น" else "คนที่รู้จัก") }
+                items(rest, key = { it.id }) { who -> PersonCell(who, false) { done(who) } }
+            }
+            Heading("คนใหม่")
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    name, onValueChange = { name = it.take(40) }, singleLine = true, placeholder = { Text("พิมพ์ชื่อ...") },
+                    shape = RoundedCornerShape(16.dp), modifier = Modifier.weight(1f),
+                )
+                OutlineButton("บันทึก", enabled = name.isNotBlank(), onClick = {
+                    done(data.people.firstOrNull { it.name.equals(name.trim(), ignoreCase = true) }, name)
+                })
+            }
+        }
+    }
+}
+
+@Composable
+private fun Heading(text: String) {
+    Text(text, color = LocalPalette.current.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
 }

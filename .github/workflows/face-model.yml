@@ -58,5 +58,36 @@ jobs:
           git show v1.8:app/src/main/java/com/meclean/app/face/PeopleClusterer.kt | sed 's/^package com.meclean.app.face/package old18/' > /tmp/Old18.kt
           git show v1.7:app/src/main/java/com/meclean/app/face/PeopleClusterer.kt | sed 's/^package com.meclean.app.face/package old17/' > /tmp/Old17.kt
           kotlinc app/src/main/java/com/meclean/app/face/PeopleClusterer.kt tools/face/Measure.kt tools/face/MeasureHard.kt tools/face/MeasureLeft.kt /tmp/Old17.kt /tmp/Old18.kt -include-runtime -d /tmp/m.jar 2>&1 | grep -v warning || true
-          java -Xmx4g -cp /tmp/m.jar MeasureLeftKt /tmp/hard /tmp/emb sweep
+          java -Xmx4g -cp /tmp/m.jar MeasureLeftKt /tmp/hard /tmp/emb
           java -Xmx4g -cp /tmp/m.jar MeasureHardKt /tmp/hard /tmp/emb
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: "17"}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: "8.14.3"}
+      - name: Build
+        run: |
+          yes | "$ANDROID_HOME"/cmdline-tools/latest/bin/sdkmanager "platforms;android-35" "build-tools;35.0.0" > /dev/null || true
+          bash scripts/fetch-model.sh > /dev/null || true
+          git worktree add -q /tmp/old v1.8 && cp app/src/main/assets/mobilenet_v3_small.tflite /tmp/old/app/src/main/assets/ || true
+          for d in . /tmp/old; do (cd $d && gradle assembleRelease -Pemulator --no-daemon -q 2>&1 | grep -E "^e:|FAILED|rror" || true; ls -la app/build/outputs/apk/release); done
+          keytool -genkeypair -keystore /tmp/test.jks -storepass android -keypass android -alias t -keyalg RSA -validity 100 -dname CN=test
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          for x in "/tmp/test.apk ." "/tmp/testold.apk /tmp/old"; do set -- $x
+            "$BT/zipalign" -p -f 4 $2/app/build/outputs/apk/release/*.apk /tmp/a.apk
+            "$BT/apksigner" sign --ks /tmp/test.jks --ks-pass pass:android --out $1 /tmp/a.apk
+          done
+      - name: Emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          cores: 4
+          ram-size: 4096M
+          disk-size: 6G
+          profile: pixel_7
+          disable-animations: true
+          script: python tools/face/emulator.py /tmp/lfw/lfw_home/lfw /tmp/test.apk /tmp/shots /tmp/testold.apk 2>&1

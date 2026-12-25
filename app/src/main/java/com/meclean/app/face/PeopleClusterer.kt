@@ -51,9 +51,9 @@ class PeopleClusterer(private val cfg: Config = Config()) {
          */
         val name: Float = 0.50f,
         /** From here on the user is asked whether it is that person. */
-        val guess: Float = 0.32f,
+        val guess: Float = 0.35f,
         /** Leftover faces nobody was guessed for are shown together from this average similarity on. */
-        val pile: Float = 0.32f,
+        val pile: Float = 0.36f,
         /** Neighbours looked at per face. */
         val neighbours: Int = 48,
         /** Two people may share this part of their photos (collages, mirrors) and still join. */
@@ -218,9 +218,9 @@ class PeopleClusterer(private val cfg: Config = Config()) {
                 if (!f.clear) continue
                 g = groups.size
                 groups.add(Group(fixed.size))
-                for (p in f.not) refusedBy.add(fixed.size to p)
                 fixed.add(false)
             }
+            if (f.clear) for (p in f.not) if (p != groups[g].person) refusedBy.add(groups[g].person to p)
             groupOf[i] = g
             if (f.clear) groups[g].add(periodOf(f.day), embs[i], 1)
         }

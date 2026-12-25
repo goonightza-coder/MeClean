@@ -102,7 +102,7 @@ private fun warnColor(): Color {
 }
 
 @Composable
-fun BackHeader(title: String, subtitle: String, onBack: () -> Unit) {
+fun BackHeader(title: String, subtitle: String, onBack: () -> Unit, picture: @Composable () -> Unit = {}) {
     val p = LocalPalette.current
     Row(
         Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 8.dp),
@@ -121,6 +121,7 @@ fun BackHeader(title: String, subtitle: String, onBack: () -> Unit) {
         ) {
             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "ย้อนกลับ", tint = p.text)
         }
+        picture()
         Column(Modifier.weight(1f)) {
             Text(title, color = p.text, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(subtitle, color = p.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

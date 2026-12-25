@@ -89,15 +89,28 @@ def judge(tagname):
     for k, v in sorted(who.items(), key=str): print("   person", k, dict(v))
     print("   the 12:", {n: dict(v) for n, v in where.items() if sum(v.values()) >= 8})
     print("   apart", c.execute("SELECT COUNT(*) FROM apart").fetchone(), "questions", c.execute("SELECT a,b,score FROM question").fetchall())
+def left(tagname):  # what is nobody's: right guesses, piles
+    c = sqlite3.connect("/tmp/people.db"); ids = {int(i): f for i, f in re.findall(r"_id=(\d+), _display_name=(\S+)", sh("adb shell content query --uri content://media/external/images/media --projection _id:_display_name"))}
+    of = {}
+    for i, f in ids.items():
+        rows = c.execute(f"SELECT id FROM face WHERE photo={i} ORDER BY l").fetchall()
+        if f in truth and len(rows) == len(truth[f]):
+            for (x,), name in zip(rows, truth[f]): of[x] = name
+    mine = collections.defaultdict(collections.Counter)
+    for x, p in c.execute("SELECT f.id, c.person FROM face f JOIN cluster c ON c.id=f.cluster"): mine[p][of.get(x)] += 1
+    g = c.execute("SELECT f.id, f.guess, f.likely, f.pile FROM face f LEFT JOIN cluster c ON c.id=f.cluster LEFT JOIN person p ON p.id=c.person WHERE IFNULL(p.number,0)=0").fetchall()
+    sure = [(x, p) for x, p, l, _ in g if l >= .35]
+    print(f"   left {len(g)} ({tagname}): guessed {len(sure)}, right {sum(1 for x, p in sure if mine[p] and mine[p].most_common(1)[0][0] == of.get(x))}; in piles {sum(1 for r in g if r[3])}; refused {c.execute('SELECT COUNT(*) FROM refused').fetchone()}; held {c.execute('SELECT COUNT(*) FROM face WHERE held=1').fetchone()}; version {c.execute('PRAGMA user_version').fetchone()}")
 def cell(name):  # the picture above a person's name
     for _ in range(3):
         for a, b in texts():
             if a == name: sh(f"adb shell input tap {(b[0]+b[2])//2} {b[1]-90}"); time.sleep(3); return True
         time.sleep(1)
     print("!! no person", name)
-if before:  # what an update does to someone who used 1.7
-    search(); judge("1.7"); cell("คนที่ 1"); tap("แก้ชื่อ"); sh("adb shell input text Mae"); time.sleep(1); tap("บันทึก", 5); judge("1.7 with a name")
-    print(sh(f"adb install -r -g {apk}", 300)); sh("adb shell am start -W -n com.meclean.app/.MainActivity"); time.sleep(12); show("home after the update"); tap("คนในรูป", 5); show("people after the update"); judge("after the update")
+if before:  # what an update does to someone who used the version before
+    search(); judge("before"); cell("คนที่ 1"); tap("แก้ชื่อ"); sh("adb shell input text Mae"); time.sleep(1); tap("บันทึก", 5)
+    y = [b for a, b in texts() if "20" in a and a[-4:].isdigit()][-1][3] + 150; sh(f"adb shell input swipe 200 {y} 200 {y} 900"); time.sleep(1.5); tap("ไม่ใช่คนนี้", 6); judge("before, with a name and one taken out")
+    print(sh(f"adb install -r -g {apk}", 300)); sh("adb shell am start -W -n com.meclean.app/.MainActivity"); time.sleep(12); show("home after the update"); tap("คนในรูป", 5); show("people after the update"); judge("after the update"); left("after the update")
     sh("adb shell pm clear com.meclean.app"); [sh(f"adb shell pm grant com.meclean.app android.permission.{x}") for x in ("READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO", "POST_NOTIFICATIONS")]
 search(); judge("after the search")
 
@@ -120,8 +133,32 @@ if cell("คนที่ 1"):
     tap("รวมกับคนอื่น", 3); show("merge dialog"); back(2)
 judge("after rename and one removal")
 tap("อยู่ด้วยกัน"); cell("Mae"); cell(friend); show("two picked"); tap("^ดูรูปที่อยู่ด้วยกัน", 4); show("together photos"); back()
-tap("มีรูปมากสุด"); sh("adb shell input swipe 500 1800 500 300 300"); time.sleep(2); tap("ยังไม่แน่ใจ", 6); show("unsure"); bounds("unsure")
-sh("adb shell input tap 160 480"); time.sleep(3); show("who is it"); sh("adb shell input keyevent 4"); time.sleep(1); back()
+# nobody's faces: such clean pictures leave few, so a third of the others is made weak and unsorted by hand
+sh("adb shell am force-stop com.meclean.app"); time.sleep(1)
+sql("UPDATE face SET clear=0, cluster=0, held=0 WHERE id%3=0;"); sql("UPDATE face SET emb=(SELECT emb FROM face b WHERE b.photo<>face.photo AND b.id%3=1 ORDER BY b.id*7919%1000 LIMIT 1) WHERE id%30=0;")
+sh("adb shell \"sed -i 's/name=.unsorted. value=.false./name=\\\"unsorted\\\" value=\\\"true\\\"/' /data/data/com.meclean.app/shared_prefs/meclean_people.xml\""); print(sh("adb shell cat /data/data/com.meclean.app/shared_prefs/meclean_people.xml"))
+sh(MAIN); time.sleep(4); tap("คนในรูป", 12); judge("a third made weak, sorted again"); left("weak ones")
+for _ in range(3): sh("adb shell input swipe 500 1800 500 300 300")
+time.sleep(2); tap("ยังไม่แน่ใจ", 5); show("unsure"); bounds("unsure")
+for who in range(2):
+    if tap("ตรวจ", 4):
+        show("probably"); bounds("probably"); sh("adb shell input tap 150 420"); time.sleep(1); show("one taken out"); tap("^ใช่", 1); show("confirmed"); time.sleep(8); judge("after a pile was confirmed"); left("confirmed")
+show("unsure again"); print("text of piles:", [a for a, _ in texts()])
+for name in ("จับกลุ่มได้", "เจอครั้งเดียว", "เล็กหรือเบลอมาก"):
+    if any(name in a for a, _ in texts()):
+        tap(name, 4); show("pick " + str(len(name))); bounds("pick")
+        if any("เลือกทั้งกลุ่ม" in a for a, _ in texts()): tap("เลือกทั้งกลุ่ม", 2)
+        else: [sh(f"adb shell input tap {x} 420") for x in (150, 400, 660)]; time.sleep(1)
+        show("picked"); sh("adb shell input swipe 150 420 150 420 900"); time.sleep(4); print("long press shows:", sh("adb shell dumpsys activity activities | grep -m1 topResumed")); back()
+        show("picked still")
+        if tap("หน้านี้คือใคร", 4):
+            show("who"); bounds("who")
+            if name == "จับกลุ่มได้":
+                b = tap("พิมพ์ชื่อ", 3); sh("adb shell input text Nong"); time.sleep(2); bounds("who with keyboard"); tap("บันทึก", 8)
+            elif any(a == "ใช่" for a, _ in texts()): tap("ใช่", 8)
+            else: cell("Mae")
+        judge("after " + name); left(name); show("after picking"); back()
+back(); show("people again"); cell("Mae"); show("Mae"); bounds("Mae"); back()
 
 # questions rarely come up with such clean pictures: put two in by hand
 sh("adb shell am force-stop com.meclean.app"); time.sleep(1)

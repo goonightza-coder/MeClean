@@ -19,6 +19,10 @@ class PeopleViewModel(application: Application) : AndroidViewModel(application) 
     val enabled = repo.enabled
     val data = repo.data
     val progress = repo.progress
+    val sorting = repo.sorting
+
+    /** The faces "who is it?" is about, handed from one screen to the next. */
+    var chosen: List<FaceRow> = emptyList()
     val crops get() = repo.crops
     val leftUnsorted get() = repo.leftUnsorted
 
@@ -43,7 +47,8 @@ class PeopleViewModel(application: Application) : AndroidViewModel(application) 
     fun different(a: Long, b: Long) = repo.different(a, b)
     fun skip(a: Long, b: Long) = repo.skip(a, b)
     fun notThisPerson(person: Long, photos: Set<Long>) = repo.notThisPerson(person, photos)
-    fun assign(face: FaceRow, person: Long?, name: String = "") = repo.assign(face, person, name)
+    fun assign(faces: List<FaceRow>, person: Long?, name: String = "") = repo.assign(faces, person, name)
+    fun confirm(person: Long, yes: List<FaceRow>, no: List<FaceRow>) = repo.confirm(person, yes, no)
 
     fun wipe() = repo.wipe()
 
