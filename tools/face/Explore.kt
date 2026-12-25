@@ -30,7 +30,7 @@ fun main(args: Array<String>) {
             val sc = may.map { all(E[i], gal[it]) }; val b = StringBuilder(); var best = 0
             for (d in listOf(4, 0, 1, 2, 3)) { val o = may.indices.sortedByDescending { sc[it][d] }; if (d == 4) best = o[0] }
             val known = fs[i].who in major
-            b.append("$name,$ai,${fs[i].who},${may[best]},${if (major[may[best]] == fs[i].who) 1 else 0},${if (known) 1 else 0},${if (fs[i].clear) 1 else 0},${fs[i].quality},${gal[may[best]].size},${if (fs[i].day > 0) people[may[best]].second.minOf { kotlin.math.abs(fs[it].day - fs[i].day) } else 9999}")
+            b.append("${name.replace(",", "")},$ai,${fs[i].who},${may[best]},${if (major[may[best]] == fs[i].who) 1 else 0},${if (known) 1 else 0},${if (fs[i].clear) 1 else 0},${fs[i].quality},${gal[may[best]].size},${if (fs[i].day > 0) people[may[best]].second.minOf { kotlin.math.abs(fs[it].day - fs[i].day) } else 9999}")
             for (d in 0 until 5) { val o = may.indices.sortedByDescending { sc[it][d] }; val x = o[0]; val k = may[x]; val s = sc[x][d]; val rest = o.drop(1).map { sc[it][d] }; val m = rest.average().toFloat(); val v = sqrt(rest.map { (it - m) * (it - m) }.average()).toFloat()
                 b.append(",$s,${s - sc[o[1]][d]},${(s - m) / max(v, .03f)},${(s - mu[k][d]) / sd[k][d]},${s - self[k][d]},${if (major[k] == fs[i].who) 1 else 0}") }
             out.println(b) }
