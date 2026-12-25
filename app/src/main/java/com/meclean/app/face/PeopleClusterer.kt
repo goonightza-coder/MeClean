@@ -227,7 +227,7 @@ class PeopleClusterer(private val cfg: Config = Config()) {
 
         // ---- weak faces: only a clear winner ----
         val big = groups.indices.filter { groups[it].alive && groups[it].n > 0 }
-        val weakBar = max(cfg.weakAssign, bar)
+        val weakBar = cfg.weakAssign + (bar - cfg.join)
         for (i in faces.indices) {
             if (groupOf[i] >= 0) continue
             if (i and 255 == 0 && isCancelled()) break
