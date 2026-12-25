@@ -44,7 +44,12 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
     }
 
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE photo(id INTEGER PRIMARY KEY NOT NULL, modified INTEGER NOT NULL, size INTEGER NOT NULL)")
+        // gone = when the photo was first missing from the gallery (0 = it is there)
+        db.execSQL("CREATE TABLE photo(id INTEGER PRIMARY KEY NOT NULL, modified INTEGER NOT NULL, size INTEGER NOT NULL, gone INTEGER NOT NULL DEFAULT 0)")
+        // photos that could not be opened, and how often that was tried
+        db.execSQL("CREATE TABLE failed(id INTEGER PRIMARY KEY NOT NULL, modified INTEGER NOT NULL, size INTEGER NOT NULL, tries INTEGER NOT NULL)")
+        // a person who was joined to another: later answers about the old one go to the new one
+        db.execSQL("CREATE TABLE moved(old INTEGER PRIMARY KEY NOT NULL, new INTEGER NOT NULL)")
         db.execSQL(
             "CREATE TABLE face(id INTEGER PRIMARY KEY AUTOINCREMENT, photo INTEGER NOT NULL, l REAL, t REAL, r REAL, b REAL, " +
                 "quality REAL NOT NULL, clear INTEGER NOT NULL, emb BLOB NOT NULL, cluster INTEGER NOT NULL DEFAULT 0)"
@@ -58,13 +63,20 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
 
-    /** photo id -> (modified, size) it was read at. */
+    /** photo id -> (modified, size) it was read at; also photos that failed too often to try again. */
     fun photos(): HashMap<Long, Pair<Long, Long>> {
         val out = HashMap<Long, Pair<Long, Long>>()
-        readableDatabase.rawQuery("SELECT id, modified, size FROM photo", null).use { c ->
+        readableDatabase.rawQuery("SELECT id, modified, size FROM photo UNION ALL SELECT id, modified, size FROM failed WHERE tries>=$MAX_TRIES", null).use { c ->
             while (c.moveToNext()) out[c.getLong(0)] = c.getLong(1) to c.getLong(2)
         }
         return out
+    }
+
+    /** The photo could not be opened now: what is known about it stays, and it is tried again later. */
+    fun putFailed(photo: Long, modified: Long, size: Long) = tx { db ->
+        var tries = 0
+        db.rawQuery("SELECT tries FROM failed WHERE id=$photo AND modified=$modified AND size=$size", null).use { if (it.moveToFirst()) tries = it.getInt(0) }
+        db.execSQL("INSERT OR REPLACE INTO failed(id, modified, size, tries) VALUES($photo, $modified, $size, ${tries + 1})")
     }
 
     fun faces(): List<FaceRow> {
@@ -132,6 +144,7 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
     /** Replaces what is known about [photo]; an empty list remembers "no faces in it". */
     fun putPhoto(photo: Long, modified: Long, size: Long, faces: List<NewFace>) = tx { db ->
         db.delete("face", "photo=?", arrayOf(photo.toString()))
+        db.delete("failed", "id=?", arrayOf(photo.toString()))
         db.insertWithOnConflict("photo", null, ContentValues().apply {
             put("id", photo)
             put("modified", modified)
@@ -149,13 +162,29 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
         })
     }
 
-    fun forgetPhotos(ids: Collection<Long>) = tx { db ->
-        for (part in ids.chunked(500)) {
-            val list = part.joinToString(",")
-            db.execSQL("DELETE FROM face WHERE photo IN ($list)")
-            db.execSQL("DELETE FROM photo WHERE id IN ($list)")
+    /**
+     * [alive] = every photo in the gallery. What is known about a missing photo is kept [KEEP_MS]
+     * longer, because it may come back from the trash (30 days) or on a memory card.
+     */
+    fun noteMissing(alive: Set<Long>, now: Long) = tx { db ->
+        val missing = ArrayList<Long>()
+        val back = ArrayList<Long>()
+        db.rawQuery("SELECT id, gone FROM photo", null).use { c ->
+            while (c.moveToNext()) {
+                val here = c.getLong(0) in alive
+                if (!here && c.getLong(1) == 0L) missing.add(c.getLong(0))
+                if (here && c.getLong(1) != 0L) back.add(c.getLong(0))
+            }
         }
+        for (part in missing.chunked(500)) db.execSQL("UPDATE photo SET gone=$now WHERE id IN (${part.joinToString(",")})")
+        for (part in back.chunked(500)) db.execSQL("UPDATE photo SET gone=0 WHERE id IN (${part.joinToString(",")})")
+        db.execSQL("DELETE FROM face WHERE photo IN (SELECT id FROM photo WHERE gone>0 AND gone<${now - KEEP_MS})")
+        db.execSQL("DELETE FROM photo WHERE gone>0 AND gone<${now - KEEP_MS}")
     }
+
+    /** The person [id] is part of now. */
+    fun resolve(db: SQLiteDatabase, id: Long): Long =
+        db.rawQuery("SELECT new FROM moved WHERE old=$id", null).use { if (it.moveToFirst()) it.getLong(0) else id }
 
     fun newPerson(db: SQLiteDatabase, fixed: Boolean): Long =
         db.insertOrThrow("person", null, ContentValues().apply { put("fixed", if (fixed) 1 else 0) })
@@ -189,7 +218,13 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
         }
         db.execSQL("DELETE FROM question WHERE a=$from OR b=$from")
         for ((o, s) in asked) if (o != into) putQuestion(db, into, o, s)
+        // the number people know stays: the lower one of the two
+        db.execSQL(
+            "UPDATE person SET number=(SELECT IFNULL(MIN(number), 0) FROM person WHERE id IN ($from, $into) AND number>0) WHERE id=$into"
+        )
         db.execSQL("DELETE FROM person WHERE id=$from")
+        db.execSQL("UPDATE moved SET new=$into WHERE new=$from")
+        db.execSQL("INSERT OR REPLACE INTO moved(old, new) VALUES($from, $into)")
     }
 
     fun putQuestion(db: SQLiteDatabase, a: Long, b: Long, score: Float) {
@@ -221,6 +256,8 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
 
     companion object {
         private const val NAME = "people.db"
+        private const val MAX_TRIES = 3
+        private const val KEEP_MS = 35L * 24 * 3600 * 1000
 
         /** Deletes the file and its journals. Every [FaceDb] must be closed before. */
         fun wipe(context: Context) {

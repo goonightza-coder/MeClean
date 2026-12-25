@@ -2,11 +2,14 @@ package com.meclean.app.face
 
 import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
+import android.provider.MediaStore
+import android.widget.Toast
 import com.meclean.app.MeCleanApp
 import com.meclean.app.model.MediaImage
 import com.meclean.app.scan.MediaStoreReader
 import com.meclean.app.ui.Permissions
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -79,14 +82,22 @@ data class PeopleProgress(
  * the network. Off until the user turns it on.
  */
 class PeopleRepository(private val app: MeCleanApp) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    /** Nothing in here may take the app down: a full phone or a read error only costs this step. */
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> android.util.Log.w("People", e) },
+    )
     private var job: Job? = null
+    private var wipeJob: Job? = null
+    private var sortJob: Job? = null
 
     /** Raised by every start: a stopped scan that still finishes must not report over the new one. */
     private val runs = AtomicInteger(0)
 
-    /** One writer at a time: the scan's grouping, an answer of the user, a wipe. */
+    /** Held for every use of [db], and only briefly: the sorting itself runs outside. */
     private val lock = Mutex()
+
+    /** Raised (inside [lock]) by everything that changes faces or people; see [group]. */
+    private var edits = 0
     @Volatile private var db = FaceDb(app)
     val crops = FaceCrops(app)
 
@@ -102,6 +113,25 @@ class PeopleRepository(private val app: MeCleanApp) {
 
     val isRunning: Boolean get() = job?.isActive == true
 
+    /** Faces were stored that are not sorted yet (the app was closed or sorting failed). */
+    private var unsorted: Boolean
+        get() = prefs.getBoolean("unsorted", false)
+        set(v) = prefs.edit().putBoolean("unsorted", v).apply()
+
+    init {
+        // switched off, or the app was closed in the middle of deleting: nothing may be left behind
+        if (!_enabled.value || prefs.getBoolean("wiping", false)) wipeJob = scope.launch(Dispatchers.IO) { deleteAll() }
+    }
+
+    private suspend fun deleteAll() = lock.withLock {
+        db.close()
+        FaceDb.wipe(app)
+        crops.wipe()
+        db = FaceDb(app)
+        edits++
+        prefs.edit().putBoolean("wiping", false).putBoolean("unsorted", false).apply()
+    }
+
     // ---------------------------------------------------------------- scan
 
     /** Call while the app is on screen (the caller starts PeopleService right after). */
@@ -115,25 +145,30 @@ class PeopleRepository(private val app: MeCleanApp) {
         val me = runs.incrementAndGet()
         job = scope.launch {
             previous?.join() // a stopped scan may still be sorting
-            _progress.value = PeopleProgress(PeoplePhase.WAITING, startedMs = System.currentTimeMillis())
+            wipeJob?.join()
+            sortJob?.cancel()
+            if (runs.get() == me) _progress.value = PeopleProgress(PeoplePhase.WAITING, startedMs = System.currentTimeMillis())
             try {
                 findFaces()
-                group()
+                if (unsorted) group()
+                reload()
                 _progress.update { it.copy(phase = PeoplePhase.DONE) }
             } catch (e: CancellationException) {
                 // stopped by the user: still show what was found so far
                 withContext(NonCancellable) {
-                    if (_enabled.value) try {
-                        group(show = runs.get() == me)
+                    try {
+                        if (_enabled.value && unsorted) group(show = runs.get() == me)
+                        reload()
                     } catch (x: Throwable) {
-                        // the faces are saved; the next scan sorts them
+                        // the faces are saved; the next start sorts them
                     }
                     if (runs.get() == me) _progress.update { it.copy(phase = PeoplePhase.STOPPED) }
                 }
                 throw e
             } catch (e: Throwable) {
-                _progress.update { it.copy(phase = PeoplePhase.ERROR, message = e.message ?: e.javaClass.simpleName) }
-                withContext(NonCancellable) { reload() }
+                val why = if (e is OutOfMemoryError) "หน่วยความจำไม่พอ" else e.message ?: e.javaClass.simpleName
+                _progress.update { it.copy(phase = PeoplePhase.ERROR, message = why) }
+                reload()
             }
         }
     }
@@ -148,17 +183,26 @@ class PeopleRepository(private val app: MeCleanApp) {
         return all.filter { it.bucket !in off && it.sizeBytes > 0 && it.mime != "image/svg+xml" }
     }
 
+    /** Every photo in the gallery, or null when that could not be read completely. */
+    private fun allPhotoIds(): Set<Long>? = try {
+        app.contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Images.Media._ID), null, null, null)?.use { c ->
+            val out = HashSet<Long>(c.count * 2)
+            while (c.moveToNext()) out.add(c.getLong(0))
+            out.takeIf { it.size == c.count }
+        }
+    } catch (e: Exception) {
+        null
+    }
+
     private suspend fun findFaces() {
         // both scans together would fight for memory and cores
         while (app.scanRepo.isRunning) delay(1000)
         val everything = MediaStoreReader.queryImages(app, emptySet())
         val all = wanted(everything)
-        val known = db.photos()
-        if (Permissions.mediaGranted(app)) {
-            val alive = everything.mapTo(HashSet()) { it.id }
-            val gone = known.keys.filter { it !in alive }
-            // most photos gone at once = a memory card was taken out or MediaStore could not be read
-            if (gone.isNotEmpty() && (gone.size < 200 || gone.size * 3 < known.size)) lock.withLock { db.forgetPhotos(gone) }
+        val alive = if (Permissions.mediaGranted(app)) allPhotoIds() else null
+        val known = lock.withLock {
+            if (alive != null) db.noteMissing(alive, System.currentTimeMillis())
+            db.photos()
         }
         val todo = all.filter { known[it.id] != (it.dateModifiedSec to it.sizeBytes) }.sortedByDescending { it.dateTakenMs }
         val began = System.currentTimeMillis()
@@ -186,13 +230,23 @@ class PeopleRepository(private val app: MeCleanApp) {
                     queue.close()
                 }
                 for ((img, bmp) in queue) {
-                    val found = if (bmp == null) emptyList() else try {
+                    val found = if (bmp == null) null else try {
                         read(nets, bmp)
+                    } catch (e: OutOfMemoryError) {
+                        null
                     } finally {
                         bmp.recycle()
                     }
-                    lock.withLock { db.putPhoto(img.id, img.dateModifiedSec, img.sizeBytes, found) }
-                    faces.addAndGet(found.size)
+                    lock.withLock {
+                        if (found == null) {
+                            db.putFailed(img.id, img.dateModifiedSec, img.sizeBytes)
+                        } else {
+                            if (found.isNotEmpty() && !unsorted) unsorted = true
+                            db.putPhoto(img.id, img.dateModifiedSec, img.sizeBytes, found)
+                            edits++
+                        }
+                    }
+                    faces.addAndGet(found?.size ?: 0)
                     val n = done.incrementAndGet()
                     if (n % 5 == 0 || n == todo.size) _progress.update { it.copy(done = n, faces = faces.get()) }
                 }
@@ -217,48 +271,72 @@ class PeopleRepository(private val app: MeCleanApp) {
 
     // ---------------------------------------------------------------- grouping
 
-    /** Sorts every face into people, starting from what is already known, and saves it. */
+    private class Snapshot(
+        val edits: Int, val faces: List<FaceRow>, val embs: Map<Long, FloatArray>, val clusters: List<Map.Entry<Long, Long>>,
+        val persons: List<PersonRow>, val apart: List<Pair<Long, Long>>,
+    )
+
+    /**
+     * Sorts every face into people, starting from what is already known, and saves it. The user may
+     * go on answering meanwhile; when that happened the result is thrown away and made again.
+     */
     private suspend fun group(show: Boolean = true) {
         if (show) _progress.update { it.copy(phase = PeoplePhase.GROUPING) }
-        lock.withLock {
-            val rows = db.faces()
-            val embs = db.embeddings()
-            val faces = rows.filter { it.id in embs }
-            val clusters = db.clusters().entries.toList()
-            val persons = db.persons()
-            val cIndex = HashMap<Long, Int>().apply { clusters.forEachIndexed { i, c -> put(c.key, i) } }
-            val pIndex = HashMap<Long, Int>().apply { persons.forEachIndexed { i, p -> put(p.id, i) } }
-            val usable = clusters.all { it.value in pIndex }
-            val r = PeopleClusterer(PeopleClusterer.Config(threads = min(4, Runtime.getRuntime().availableProcessors()))).run(
-                faces.map { PeopleClusterer.Face(it.photo, embs.getValue(it.id), it.clear, if (usable) cIndex[it.cluster] ?: -1 else -1) },
-                if (usable) clusters.map { PeopleClusterer.Cluster(pIndex.getValue(it.value)) } else emptyList(),
-                persons.map { PeopleClusterer.Person(it.fixed) },
-                db.apart().mapNotNull { (a, b) -> (pIndex[a] ?: return@mapNotNull null) to (pIndex[b] ?: return@mapNotNull null) },
-            )
-            db.tx { d ->
-                val personId = LongArray(r.personSource.size) { i -> r.personSource[i].let { if (it >= 0) persons[it].id else db.newPerson(d, false) } }
-                // people that were joined: names never clash (two named people are not joined)
-                for (i in persons.indices) {
-                    val to = r.personMerged[i]
-                    if (to >= 0 && personId[to] != persons[i].id) db.mergePersons(d, persons[i].id, personId[to])
-                }
-                val clusterId = LongArray(r.clusterSource.size) { i ->
-                    r.clusterSource[i].let { if (it >= 0 && usable) clusters[it].key else db.newCluster(d, personId[r.personOf[i]]) }
-                }
-                val moved = HashMap<Long, ArrayList<Long>>()
-                for (i in faces.indices) {
-                    val c = r.clusterOf[i].let { if (it >= 0) clusterId[it] else 0L }
-                    if (c != faces[i].cluster) moved.getOrPut(c) { ArrayList() }.add(faces[i].id)
-                }
-                for ((c, f) in moved) db.setCluster(d, f, c)
-                d.delete("question", null, null)
-                for (q in r.questions.take(MAX_QUESTIONS)) db.putQuestion(d, personId[q.personA], personId[q.personB], alike(q.score, r.joinUsed))
-                db.tidy(d)
-                number(d)
+        var turn = 0
+        while (true) {
+            val s = lock.withLock {
+                val embs = db.embeddings()
+                Snapshot(edits, db.faces().filter { it.id in embs }, embs, db.clusters().entries.toList(), db.persons(), db.apart())
             }
+            val r = sort(s)
+            val saved = lock.withLock {
+                if (!_enabled.value) return
+                if (edits != s.edits) false else {
+                    save(s, r)
+                    edits++
+                    unsorted = false
+                    crops.keepOnly(s.faces.mapTo(HashSet()) { it.id })
+                    true
+                }
+            }
+            if (saved) return
+            // keep out of the way of someone who answers one question after the other
+            delay(min(10_000L, 1500L * ++turn))
         }
-        reload()
-        crops.keepOnly(db.faces().mapTo(HashSet()) { it.id })
+    }
+
+    private fun sort(s: Snapshot): PeopleClusterer.Result {
+        val cIndex = HashMap<Long, Int>().apply { s.clusters.forEachIndexed { i, c -> put(c.key, i) } }
+        val pIndex = HashMap<Long, Int>().apply { s.persons.forEachIndexed { i, p -> put(p.id, i) } }
+        return PeopleClusterer(PeopleClusterer.Config(threads = min(4, Runtime.getRuntime().availableProcessors()))).run(
+            s.faces.map { PeopleClusterer.Face(it.photo, s.embs.getValue(it.id), it.clear, cIndex[it.cluster] ?: -1) },
+            s.clusters.map { PeopleClusterer.Cluster(pIndex.getValue(it.value)) },
+            s.persons.map { PeopleClusterer.Person(it.fixed, it.number > 0) },
+            s.apart.mapNotNull { (a, b) -> (pIndex[a] ?: return@mapNotNull null) to (pIndex[b] ?: return@mapNotNull null) },
+            isCancelled = { !_enabled.value },
+        )
+    }
+
+    private fun save(s: Snapshot, r: PeopleClusterer.Result) = db.tx { d ->
+        val personId = LongArray(r.personSource.size) { i -> r.personSource[i].let { if (it >= 0) s.persons[it].id else db.newPerson(d, false) } }
+        // people that were joined: names never clash (two named people are not joined)
+        for (i in s.persons.indices) {
+            val to = r.personMerged[i]
+            if (to >= 0 && personId[to] != s.persons[i].id) db.mergePersons(d, s.persons[i].id, personId[to])
+        }
+        val clusterId = LongArray(r.clusterSource.size) { i ->
+            r.clusterSource[i].let { if (it >= 0) s.clusters[it].key else db.newCluster(d, personId[r.personOf[i]]) }
+        }
+        val moved = HashMap<Long, ArrayList<Long>>()
+        for (i in s.faces.indices) {
+            val c = r.clusterOf[i].let { if (it >= 0) clusterId[it] else 0L }
+            if (c != s.faces[i].cluster) moved.getOrPut(c) { ArrayList() }.add(s.faces[i].id)
+        }
+        for ((c, f) in moved) db.setCluster(d, f, c)
+        d.delete("question", null, null)
+        for (q in r.questions.take(MAX_QUESTIONS)) db.putQuestion(d, personId[q.personA], personId[q.personB], alike(q.score, r.joinUsed))
+        db.tidy(d)
+        number(d)
     }
 
     private fun alike(score: Float, bar: Float): Float {
@@ -282,7 +360,11 @@ class PeopleRepository(private val app: MeCleanApp) {
     // ---------------------------------------------------------------- reading
 
     fun refresh() {
-        scope.launch { reload() }
+        scope.launch {
+            wipeJob?.join()
+            reload()
+            if (_enabled.value && unsorted && !isRunning) sortLater(0)
+        }
     }
 
     private val reloadLock = Mutex()
@@ -295,10 +377,18 @@ class PeopleRepository(private val app: MeCleanApp) {
             }
             val images = wanted(MediaStoreReader.queryImages(app, emptySet()))
             val photos = images.associateBy { it.id }
-            val known = db.photos()
-            val faces = db.faces().filter { it.photo in photos }
-            val personOf = db.clusters()
-            val rows = db.persons().associateBy { it.id }
+            val known: Map<Long, Pair<Long, Long>>
+            val faces: List<FaceRow>
+            val personOf: Map<Long, Long>
+            val rows: Map<Long, PersonRow>
+            val asked: List<QuestionRow>
+            lock.withLock {
+                known = db.photos()
+                faces = db.faces().filter { it.photo in photos }
+                personOf = db.clusters()
+                rows = db.persons().associateBy { it.id }
+                asked = db.questions()
+            }
             val byPerson = HashMap<Long, ArrayList<FaceRow>>()
             for (f in faces) byPerson.getOrPut(personOf[f.cluster] ?: 0L) { ArrayList() }.add(f)
             val people = ArrayList<Person>()
@@ -316,10 +406,10 @@ class PeopleRepository(private val app: MeCleanApp) {
             fun someone(id: Long): Person? = shown[id] ?: byPerson[id]?.let { fs ->
                 Person(id, null, 0, fs.maxByOrNull { it.quality }!!, fs.map { it.photo }.distinct())
             }
-            _data.value = PeopleData(
+            val fresh = PeopleData(
                 loaded = true,
                 people = people,
-                questions = db.questions().mapNotNull { q ->
+                questions = asked.mapNotNull { q ->
                     if ((q.a to q.b) in skipped) return@mapNotNull null
                     var a = someone(q.a) ?: return@mapNotNull null
                     var b = someone(q.b) ?: return@mapNotNull null
@@ -333,44 +423,60 @@ class PeopleRepository(private val app: MeCleanApp) {
                 checked = images.count { known[it.id] == (it.dateModifiedSec to it.sizeBytes) },
                 waiting = images.count { known[it.id] != (it.dateModifiedSec to it.sizeBytes) },
             )
+            _data.value = if (_enabled.value) fresh else PeopleData(loaded = true) // deleted meanwhile
         }
     }
 
     // ---------------------------------------------------------------- what the user says
 
+    /**
+     * One change by the user: saved and shown at once. With [sortAgain], or after the last open
+     * question, the other faces are sorted again a little later, once for several quick changes.
+     */
     private fun change(sortAgain: Boolean = false, block: (SQLiteDatabase) -> Unit) {
-        scope.launch {
+        scope.launch(Dispatchers.IO) {
             var again = sortAgain
-            withContext(Dispatchers.IO) {
+            try {
                 lock.withLock {
-                    if (!_enabled.value) return@withLock
+                    if (!_enabled.value) return@launch
                     val asked = db.questions().size
                     db.tx { d ->
                         block(d)
                         db.tidy(d)
                         number(d)
                     }
-                    // the last question was answered: the answers may settle other faces too
-                    if (asked > 0 && db.questions().isEmpty()) again = true
+                    edits++
+                    if (asked > 0 && db.questions().all { (it.a to it.b) in skipped }) again = true
+                    if (again) unsorted = true
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(app, "บันทึกไม่สำเร็จ พื้นที่เครื่องอาจเต็ม ลองใหม่อีกครั้ง", Toast.LENGTH_LONG).show()
                 }
             }
-            if (again && !isRunning) regroup() else reload()
+            reload()
+            if (again && !isRunning) sortLater(3000)
         }
     }
 
     /** Sorts again without looking at photos, so an answer also helps with the other faces. */
-    private suspend fun regroup() = try {
-        group(show = false)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Throwable) {
-        reload()
+    private fun sortLater(waitMs: Long) {
+        sortJob?.cancel()
+        sortJob = scope.launch {
+            delay(waitMs)
+            try {
+                group(show = false)
+            } catch (e: OutOfMemoryError) {
+                // [unsorted] is still set: tried again next time
+            }
+            reload()
+        }
     }
 
     fun rename(person: Long, name: String) {
         val clean = name.trim().take(40)
         change { d ->
-            d.execSQL("UPDATE person SET name=?, fixed=1 WHERE id=?", arrayOf<Any?>(clean.ifEmpty { null }, person))
+            d.execSQL("UPDATE person SET name=?, fixed=1 WHERE id=?", arrayOf<Any?>(clean.ifEmpty { null }, db.resolve(d, person)))
         }
     }
 
@@ -383,18 +489,18 @@ class PeopleRepository(private val app: MeCleanApp) {
     fun merge(from: Long, into: Long) {
         answered(from, into)
         change { d ->
-            if (from == into) return@change
             val names = db.persons().associateBy { it.id }
-            val keep = names[into] ?: return@change
-            val gone = names[from] ?: return@change
-            db.mergePersons(d, from, into)
-            d.execSQL("UPDATE person SET name=?, fixed=1 WHERE id=?", arrayOf<Any?>(keep.name ?: gone.name, into))
+            val keep = names[db.resolve(d, into)] ?: return@change
+            val gone = names[db.resolve(d, from)] ?: return@change
+            if (keep.id == gone.id) return@change
+            db.mergePersons(d, gone.id, keep.id)
+            d.execSQL("UPDATE person SET name=?, fixed=1 WHERE id=?", arrayOf<Any?>(keep.name ?: gone.name, keep.id))
         }
     }
 
     fun different(a: Long, b: Long) {
         answered(a, b)
-        change { d -> db.setApart(d, a, b) }
+        change { d -> db.setApart(d, db.resolve(d, a), db.resolve(d, b)) }
     }
 
     /** "ไม่แน่ใจ": not asked again until the next scan or app start. */
@@ -408,41 +514,53 @@ class PeopleRepository(private val app: MeCleanApp) {
     /** "ไม่ใช่คนนี้": the faces of [person] in [photos] leave, never to return by themselves. */
     fun notThisPerson(person: Long, photos: Set<Long>) = change(sortAgain = true) { d ->
         val personOf = db.clusters()
+        val who = db.resolve(d, person)
         for (f in db.faces()) {
-            if (f.photo !in photos || personOf[f.cluster] != person) continue
+            if (f.photo !in photos || personOf[f.cluster] != who) continue
             val p = db.newPerson(d, false)
             db.setCluster(d, listOf(f.id), db.newCluster(d, p))
-            db.setApart(d, p, person)
+            db.setApart(d, p, who)
         }
     }
 
-    /** An unsure face gets its person. [person] null = someone new called [name]. */
-    fun assign(face: FaceRow, person: Long?, name: String = "") = change(sortAgain = true) { d ->
-        val now = db.clusters()[face.cluster]
-        val target = person ?: db.newPerson(d, true)
-        if (person == null) d.execSQL("UPDATE person SET name=? WHERE id=?", arrayOf<Any?>(name.trim().take(40).ifEmpty { null }, target))
-        if (now == null) db.setCluster(d, listOf(face.id), db.newCluster(d, target)) else db.mergePersons(d, now, target)
-        d.execSQL("UPDATE person SET fixed=1 WHERE id=$target")
+    /**
+     * An unsure face gets its person. [person] null = someone new called [name]. The few faces that
+     * were found to be the same as this one come along, unless they were given to someone already.
+     */
+    fun assign(face: FaceRow, person: Long?, name: String = "") {
+        _data.update { d -> d.copy(unsure = d.unsure.filter { it.id != face.id }) }
+        change(sortAgain = true) { d ->
+            val f = db.faces().firstOrNull { it.id == face.id } ?: return@change
+            val target = person?.let { db.resolve(d, it) } ?: db.newPerson(d, true).also {
+                d.execSQL("UPDATE person SET name=? WHERE id=?", arrayOf<Any?>(name.trim().take(40).ifEmpty { null }, it))
+            }
+            val persons = db.persons().associateBy { it.id }
+            if (target !in persons) return@change
+            val now = persons[db.clusters()[f.cluster]]
+            when {
+                now?.id == target -> Unit
+                now != null && !now.fixed && now.name == null && now.number == 0 -> db.mergePersons(d, now.id, target)
+                else -> db.setCluster(d, listOf(f.id), db.newCluster(d, target))
+            }
+            d.execSQL("UPDATE person SET fixed=1 WHERE id=$target")
+        }
     }
 
     /** "ปิดและลบข้อมูลใบหน้า": everything this feature stored is deleted; the photos stay. */
-    fun wipe(onDone: () -> Unit) {
-        prefs.edit().putBoolean("enabled", false).apply()
+    fun wipe() {
+        prefs.edit().putBoolean("enabled", false).putBoolean("wiping", true).apply()
         _enabled.value = false
-        scope.launch {
-            job?.let {
-                it.cancel()
-                it.join()
-            }
-            lock.withLock {
-                db.close()
-                FaceDb.wipe(app)
-                crops.wipe()
-                db = FaceDb(app)
-            }
-            _progress.value = PeopleProgress()
+        val me = runs.incrementAndGet()
+        _data.value = PeopleData(loaded = true)
+        val scan = job
+        wipeJob = scope.launch(Dispatchers.IO) {
+            sortJob?.cancel()
+            scan?.cancel()
+            scan?.join()
+            sortJob?.join()
+            deleteAll()
+            if (runs.get() == me) _progress.value = PeopleProgress()
             reload()
-            onDone()
         }
     }
 

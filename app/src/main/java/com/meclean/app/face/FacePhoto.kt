@@ -88,14 +88,22 @@ class FaceCrops(private val context: Context) {
     }
     private val gate = Semaphore(2)
 
+    /** Raised by [wipe]: a picture cut before must not be stored after it. */
+    private var age = 0
+
     fun cached(face: Long): Bitmap? = memory.get(face)
 
     suspend fun load(f: FaceRow): Bitmap? = memory.get(f.id) ?: withContext(Dispatchers.IO) {
         gate.withPermit {
             memory.get(f.id)?.let { return@withPermit it }
+            val born = synchronized(this@FaceCrops) { age }
             val file = File(dir, "${f.id}.jpg")
-            val b = (if (file.length() > 0) BitmapFactory.decodeFile(file.path) else null) ?: cut(f)?.also { save(it, file) }
-            if (b != null) memory.put(f.id, b)
+            val b = try {
+                (if (file.length() > 0) BitmapFactory.decodeFile(file.path) else null) ?: cut(f)?.also { save(it, file, born) }
+            } catch (e: OutOfMemoryError) {
+                null
+            }
+            synchronized(this@FaceCrops) { if (b != null && born == age) memory.put(f.id, b) }
             b
         }
     }
@@ -121,8 +129,8 @@ class FaceCrops(private val context: Context) {
         return out
     }
 
-    private fun save(b: Bitmap, file: File) {
-        try {
+    private fun save(b: Bitmap, file: File, born: Int) = synchronized(this) {
+        if (born == age) try {
             dir.mkdirs()
             val tmp = File(dir, file.name + ".tmp")
             tmp.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 85, it) }
@@ -137,7 +145,9 @@ class FaceCrops(private val context: Context) {
         for (f in dir.listFiles().orEmpty()) if (f.name.substringBefore('.').toLongOrNull() !in faces) f.delete()
     }
 
+    @Synchronized
     fun wipe() {
+        age++
         memory.evictAll()
         dir.deleteRecursively()
     }

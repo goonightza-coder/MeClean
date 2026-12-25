@@ -44,7 +44,7 @@ class PeopleViewModel(application: Application) : AndroidViewModel(application) 
     fun notThisPerson(person: Long, photos: Set<Long>) = repo.notThisPerson(person, photos)
     fun assign(face: FaceRow, person: Long?, name: String = "") = repo.assign(face, person, name)
 
-    fun wipe() = repo.wipe { }
+    fun wipe() = repo.wipe()
 
     /** Android's share sheet with the chosen photos. */
     fun share(context: Context, photos: Collection<Long>) {

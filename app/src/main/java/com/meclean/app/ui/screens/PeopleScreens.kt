@@ -43,6 +43,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -92,7 +93,8 @@ private fun num(n: Int): String = String.format(Locale.US, "%,d", n)
 fun FaceAvatar(face: FaceRow?, size: Dp, modifier: Modifier = Modifier, selected: Boolean = false) {
     val p = LocalPalette.current
     val crops = (LocalContext.current.applicationContext as MeCleanApp).people.crops
-    val bitmap by produceState(face?.let { crops.cached(it.id) }, face?.id) { value = face?.let { crops.load(it) } }
+    // key: never show the previous face while the next one loads
+    val bitmap by key(face?.id) { produceState(face?.let { crops.cached(it.id) }) { value = face?.let { crops.load(it) } } }
     Box(
         modifier
             .size(size)
@@ -249,8 +251,12 @@ fun PeopleScreen(
                 if (pr.running) {
                     wide("progress") { ProgressCard(pr, onStop = { vm.stop() }) }
                 } else {
-                    if (pr.phase == PeoplePhase.ERROR) wide("error") { NoteBox("ค้นหาไม่สำเร็จ: ${pr.message}", Modifier.fillMaxWidth()) }
-                    if (data.waiting > 0) wide("new") {
+                    if (pr.phase == PeoplePhase.ERROR) wide("error") {
+                        RowCard(onClick = { vm.start() }, highlight = true) {
+                            Line("ค้นหาไม่สำเร็จ แตะเพื่อลองใหม่", pr.message ?: "", Modifier.weight(1f))
+                            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = p.muted)
+                        }
+                    } else if (data.waiting > 0) wide("new") {
                         RowCard(onClick = { vm.start() }) {
                             Line("ยังไม่ได้ตรวจ ${num(data.waiting)} รูป", "แตะเพื่อหาคนในรูปเหล่านี้", Modifier.weight(1f))
                             Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = p.muted)
@@ -295,8 +301,8 @@ fun PeopleScreen(
                 }
             }
             if (tab == PeopleTab.TOGETHER) {
-                val real = picked.filter { id -> data.people.any { it.id == id } }
-                val n = if (real.size < 2) 0 else data.whoIsIn.count { (_, w) -> w.containsAll(real) }
+                val real = remember(data, picked) { picked.filter { id -> data.people.any { it.id == id } } }
+                val n = remember(data, real) { if (real.size < 2) 0 else data.whoIsIn.count { (_, w) -> w.containsAll(real) } }
                 PrimaryButton(
                     if (real.size < 2) "เลือกอย่างน้อย 2 คน" else "ดูรูปที่อยู่ด้วยกัน $n รูป",
                     onClick = { onPeople(real) }, enabled = n > 0,
@@ -484,7 +490,8 @@ fun PersonScreen(vm: PeopleViewModel, ids: List<Long>, onBack: () -> Unit) {
         }
 
         if (renaming && one != null) {
-            NameDialog(one, data, onDismiss = { renaming = false }, onName = { vm.rename(one.id, it) }, onMerge = { other -> vm.merge(one.id, other.id) })
+            NameDialog(one, data, onDismiss = { renaming = false }, onName = { vm.rename(one.id, it) },
+                onMerge = { other -> vm.merge(one.id, other.id) }, onDifferent = { other -> vm.different(one.id, other.id) })
         }
         if (merging && one != null) {
             PickPersonDialog(
@@ -509,7 +516,7 @@ private fun years(photos: List<Long>, data: PeopleData): String {
 }
 
 @Composable
-private fun NameDialog(who: Person, data: PeopleData, onDismiss: () -> Unit, onName: (String) -> Unit, onMerge: (Person) -> Unit) {
+private fun NameDialog(who: Person, data: PeopleData, onDismiss: () -> Unit, onName: (String) -> Unit, onMerge: (Person) -> Unit, onDifferent: (Person) -> Unit) {
     var text by remember { mutableStateOf(who.name.orEmpty()) }
     var twin by remember { mutableStateOf<Person?>(null) }
     val other = twin
@@ -519,7 +526,7 @@ private fun NameDialog(who: Person, data: PeopleData, onDismiss: () -> Unit, onN
             title = { Text("มี \"${other.label}\" อยู่แล้ว") },
             text = { Text("เป็นคนเดียวกันไหม? ถ้าใช่ แอปจะรวมรูปไว้ด้วยกัน") },
             confirmButton = { TextButton(onClick = { onMerge(other); onDismiss() }) { Text("ใช่ รวมเลย") } },
-            dismissButton = { TextButton(onClick = { onName(text); onDismiss() }) { Text("คนละคน") } },
+            dismissButton = { TextButton(onClick = { onName(text); onDifferent(other); onDismiss() }) { Text("คนละคน") } },
         )
         return
     }
@@ -573,12 +580,23 @@ fun AskPeopleScreen(vm: PeopleViewModel, onBack: () -> Unit) {
     var total by rememberSaveable { mutableIntStateOf(0) }
     var answered by rememberSaveable { mutableIntStateOf(0) }
     val q = data.questions.firstOrNull()
+    var ready by remember { mutableStateOf(false) }
+    OnResume { vm.refresh() }
+    // the answer buttons wait until both faces can be seen
+    LaunchedEffect(q?.a?.cover?.id, q?.b?.cover?.id) {
+        ready = false
+        if (q != null) ready = vm.crops.load(q.a.cover) != null && vm.crops.load(q.b.cover) != null
+    }
     LaunchedEffect(data.questions.size) { total = maxOf(total, answered + data.questions.size) }
 
     ScreenBackground {
         val p = LocalPalette.current
         Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
-            BackHeader("ช่วยยืนยัน", if (q == null) "ครบแล้ว" else "ข้อ ${answered + 1} จาก ${maxOf(total, answered + 1)}", onBack)
+            BackHeader("ช่วยยืนยัน", if (!data.loaded) "" else if (q == null) "ครบแล้ว" else "ข้อ ${answered + 1} จาก ${maxOf(total, answered + 1)}", onBack)
+            if (q == null && !data.loaded) {
+                Text("กำลังโหลด", color = p.muted, fontSize = 14.sp, modifier = Modifier.padding(24.dp))
+                return@Column
+            }
             if (q == null) {
                 Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("ยืนยันครบแล้ว ขอบคุณครับ", color = p.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
@@ -616,8 +634,8 @@ fun AskPeopleScreen(vm: PeopleViewModel, onBack: () -> Unit) {
                     )
                 }
                 val next = { answered++ }
-                PrimaryButton("ใช่ คนเดียวกัน", onClick = { next(); vm.merge(q.b.id, q.a.id) }, modifier = Modifier.fillMaxWidth())
-                OutlineButton("ไม่ใช่ คนละคน", onClick = { next(); vm.different(q.a.id, q.b.id) }, modifier = Modifier.fillMaxWidth())
+                PrimaryButton("ใช่ คนเดียวกัน", onClick = { next(); vm.merge(q.b.id, q.a.id) }, modifier = Modifier.fillMaxWidth(), enabled = ready)
+                OutlineButton("ไม่ใช่ คนละคน", onClick = { next(); vm.different(q.a.id, q.b.id) }, modifier = Modifier.fillMaxWidth(), enabled = ready)
                 Text(
                     "ไม่แน่ใจ ข้ามไป", color = p.muted, fontSize = 15.sp,
                     modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button) { next(); vm.skip(q.a.id, q.b.id) }.padding(12.dp),
@@ -634,6 +652,7 @@ fun UnsurePeopleScreen(vm: PeopleViewModel, onBack: () -> Unit) {
     val data by vm.data.collectAsStateWithLifecycle()
     var open by remember { mutableStateOf<FaceRow?>(null) }
     val ctx = LocalContext.current
+    OnResume { vm.refresh() }
     ScreenBackground {
         val p = LocalPalette.current
         Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
@@ -647,7 +666,7 @@ fun UnsurePeopleScreen(vm: PeopleViewModel, onBack: () -> Unit) {
                     Box(Modifier.clip(CircleShape).clickable(role = Role.Button) { open = f }) { FaceAvatar(f, 74.dp) }
                 }
             }
-            if (data.unsure.isEmpty()) Text("ไม่มีแล้ว", color = p.muted, fontSize = 14.sp, modifier = Modifier.padding(24.dp))
+            if (data.unsure.isEmpty()) Text(if (data.loaded) "ไม่มีแล้ว" else "กำลังโหลด", color = p.muted, fontSize = 14.sp, modifier = Modifier.padding(24.dp))
         }
         open?.let { f ->
             var name by remember(f.id) { mutableStateOf("") }

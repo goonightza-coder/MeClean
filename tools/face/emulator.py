@@ -40,10 +40,14 @@ print("album", len(truth), "photos", sum(map(len, truth.values())), "faces")
 
 print(sh("adb root"), sh("adb wait-for-device; adb shell mkdir -p /sdcard/Pictures/album; adb push /tmp/album/. /sdcard/Pictures/album/ | tail -1", 300))
 sh("adb shell content call --method scan_volume --uri content://media --arg external_primary"); time.sleep(5)
-print(sh(f"adb install -r -g {apk}", 300)); sh("adb logcat -c")
+print(sh(f"adb install -r -g {apk}", 300)); sh("adb logcat -c"); sh("adb shell settings put global hide_error_dialogs 1")
 shot = 0
 def texts():
-    sh("adb shell uiautomator dump /sdcard/u.xml"); x = sh("adb shell cat /sdcard/u.xml")
+    for _ in range(3):
+        sh("adb shell uiautomator dump /sdcard/u.xml"); x = sh("adb shell cat /sdcard/u.xml")
+        m = re.search(r'text="Wait"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x)  # the emulator's own launcher hangs at times
+        if not m: break
+        print("(emulator dialog:", re.findall(r"text=\"([^\"]*responding)", x), ")"); a, b, c, d = map(int, m.groups()); sh(f"adb shell input tap {(a+c)//2} {(b+d)//2}"); time.sleep(3)
     return [(m[1], [int(v) for v in re.findall(r"\d+", m[2])]) for m in re.finditer(r'text="([^"]+)"[^>]*?bounds="([^"]+)"', x)]
 def show(tagname):
     global shot
@@ -59,7 +63,7 @@ def tap(word, wait=2.0, hold=False):
     print("!! not on screen:", word); return None
 sh("adb shell am start -W -n com.meclean.app/.MainActivity"); time.sleep(4)
 show("home"); tap("คนในรูป"); show("intro"); t0 = time.time(); tap("เปิดใช้", 3); show("running")
-while time.time() - t0 < 900:
+while time.time() - t0 < 300:
     t = " ".join(a for a, _ in texts())
     if "กำลัง" not in t and "ตรวจแล้ว" in t: break
     time.sleep(3)

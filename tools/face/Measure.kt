@@ -44,6 +44,7 @@ fun main(args: Array<String>) {
         val by = all.groupBy { s.lab[it] }
         println("== $n: ${all.size} faces, ${by.size} people")
         for (j in listOf(0.42f, 0.45f, 0.48f)) measure("LFW all", s, all, PeopleClusterer.Config(join = j))
+        measure("LFW all, 32 neighbours", s, all, PeopleClusterer.Config(neighbours = 32))
         // an album: a few people with many photos, some friends, many strangers
         val rnd = Random(7)
         val many = by.values.filter { it.size >= 20 }.shuffled(rnd).take(25).flatMap { it.shuffled(rnd).take(80) }
@@ -56,14 +57,14 @@ fun main(args: Array<String>) {
         val bad = album.filter { rnd.nextInt(4) == 0 }.toHashSet()
         val mix = Set0(s.lab, Array(s.lab.size) { if (it in bad) hard.emb[it] else s.emb[it] })
         val len = FloatArray(s.lab.size) { if (it in bad) hl[it] else ln[it] }
-        for (j in listOf(0.36f, 0.39f, 0.42f)) for (l in listOf(0f, 10f, 10.4f, 10.8f, 11.2f, 11.6f))
+        for (j in listOf(0.42f, 0.45f, 0.48f)) for (l in listOf(0f, 10.4f, 10.8f, 11.2f))
             measure("hard album, clear >= $l", mix, album, PeopleClusterer.Config(join = j), { len[it] >= l })
-        for (w in listOf(0.34f, 0.38f, 0.42f, 0.46f)) for (m in listOf(0.04f, 0.08f, 0.12f))
-            measure("hard, weak $w margin $m", mix, album, PeopleClusterer.Config(join = 0.39f, weakAssign = w, weakMargin = m), { len[it] >= 10.8f })
+        for (w in listOf(0.36f, 0.39f, 0.42f)) for (m in listOf(0.06f, 0.10f))
+            measure("hard, weak $w margin $m", mix, album, PeopleClusterer.Config(weakAssign = w, weakMargin = m), { len[it] >= 10.8f })
         // the same album with 3 different people per photo
         val mixed = album.toList().shuffled(rnd)
         val slot = HashMap<Int, Long>(); val used = HashMap<Long, HashSet<Int>>(); var ph = 0L
         for (i in mixed) { while ((used[ph]?.size ?: 0) >= 3 || used[ph]?.contains(s.lab[i]) == true) ph++; slot[i] = ph; used.getOrPut(ph) { HashSet() }.add(s.lab[i]) }
-        for (j in listOf(0.36f, 0.39f, 0.42f, 0.45f)) measure("album, 3 per photo", s, album, PeopleClusterer.Config(join = j), photo = { slot[it]!! })
+        for (j in listOf(0.45f)) measure("album, 3 per photo", s, album, PeopleClusterer.Config(join = j), photo = { slot[it]!! })
     }
 }

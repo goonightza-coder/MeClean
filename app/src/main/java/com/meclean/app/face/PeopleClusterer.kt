@@ -1,6 +1,5 @@
 package com.meclean.app.face
 
-import java.util.PriorityQueue
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -15,7 +14,7 @@ import kotlin.math.sqrt
  *
  * 1. Clear faces join by average linkage, best pair first. The average over all pairs of two groups
  *    is used instead of the best single pair, so one lucky look-alike cannot chain two people.
- * 2. Two faces in one photo are two people. Groups that keep appearing together are never joined.
+ * 2. Two faces in one photo are two people. People that keep appearing together are never joined.
  * 3. The bar adapts to this album: faces inside one photo are known strangers, so how alike they
  *    look tells how alike different people of this family can be.
  * 4. Small, blurred or turned faces never start or join groups; they are only assigned to a person
@@ -46,9 +45,11 @@ class PeopleClusterer(private val cfg: Config = Config()) {
     /** One face. [cluster] = index into the input clusters or -1. */
     class Face(val photo: Long, val emb: FloatArray, val clear: Boolean, val cluster: Int = -1)
 
-    /** [person] = index into the input persons; [Person.fixed] = named or answered by the user. */
+    /** [person] = index into the input persons. */
     class Cluster(val person: Int)
-    class Person(val fixed: Boolean)
+
+    /** [fixed] = named or answered by the user; [shown] = already has a number on the screen. */
+    class Person(val fixed: Boolean, val shown: Boolean = false)
 
     /** "Same person?" for two output persons. [score] is the average similarity. */
     class Question(val personA: Int, val personB: Int, val score: Float)
@@ -68,16 +69,26 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         val joinUsed: Float,
     )
 
-    private class Group(var person: Int, dim: Int) {
-        val sum = FloatArray(dim)
+    /** Faces taken as one. [sum] is shared with the face while there is only one. */
+    private class Group(val person: Int) {
+        var sum: FloatArray = NOTHING
+        var own = false
         var n = 0
-        var photos = HashSet<Long>()
-        var near = HashSet<Int>()
-        var version = 0
+        var near = IntSet()
         var alive = true
-    }
 
-    private class Pair2(val a: Int, val b: Int, val va: Int, val vb: Int, val score: Float)
+        fun add(v: FloatArray, count: Int) {
+            if (n == 0) {
+                sum = v
+                own = false
+            } else {
+                if (!own) sum = sum.copyOf()
+                own = true
+                for (i in sum.indices) sum[i] += v[i]
+            }
+            n += count
+        }
+    }
 
     fun run(
         faces: List<Face>,
@@ -87,7 +98,6 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         isCancelled: () -> Boolean = { false },
         onProgress: (Float) -> Unit = {},
     ): Result {
-        val dim = faces.firstOrNull()?.emb?.size ?: 0
         val clear = faces.indices.filter { faces[it].clear }.toIntArray()
 
         // ---- starting groups: known clusters, then one per new clear face ----
@@ -95,32 +105,24 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         val groupOf = IntArray(faces.size) { -1 }
         val fixed = ArrayList<Boolean>()
         for (p in persons) fixed.add(p.fixed)
-        for (c in clusters) groups.add(Group(c.person, dim))
+        for (c in clusters) groups.add(Group(c.person))
         for (i in faces.indices) {
             val f = faces[i]
             var g = f.cluster
             if (g < 0) {
                 if (!f.clear) continue
                 g = groups.size
-                groups.add(Group(fixed.size, dim))
+                groups.add(Group(fixed.size))
                 fixed.add(false)
             }
             groupOf[i] = g
-            val gr = groups[g]
-            gr.photos.add(f.photo)
-            if (f.clear) {
-                add(gr.sum, f.emb)
-                gr.n++
-            }
+            if (f.clear) groups[g].add(f.emb, 1)
         }
         // a cluster with no clear face (the user put it there) is compared through its weak ones
         val onlyWeak = BooleanArray(clusters.size) { groups[it].n == 0 }
         for (i in faces.indices) {
             val g = groupOf[i]
-            if (g in onlyWeak.indices && onlyWeak[g]) {
-                add(groups[g].sum, faces[i].emb)
-                groups[g].n++
-            }
+            if (g in onlyWeak.indices && onlyWeak[g]) groups[g].add(faces[i].emb, 1)
         }
 
         val personParent = IntArray(fixed.size) { it }
@@ -139,85 +141,84 @@ class PeopleClusterer(private val cfg: Config = Config()) {
             apart.getOrPut(b) { HashSet() }.add(a)
         }
 
+        // the photos of each person (all their groups): who appears together is not the same person
+        val photosOf = arrayOfNulls<HashSet<Long>>(fixed.size)
+        for (i in faces.indices) if (groupOf[i] >= 0) {
+            val p = groups[groupOf[i]].person
+            (photosOf[p] ?: HashSet<Long>(4).also { photosOf[p] = it }).add(faces[i].photo)
+        }
+        fun mayBeOne(pa: Int, pb: Int): Boolean =
+            pa == pb || (apart[pa]?.contains(pb) != true && !meetTooOften(photosOf[pa], photosOf[pb]))
+
         // ---- neighbours ----
         val bar = adaptiveJoin(faces, clear)
-        val near = neighbours(faces, clear, min(cfg.ask, bar), isCancelled) { onProgress(it * 0.8f) }
-        for (x in clear.indices) {
-            val a = groupOf[clear[x]]
-            for (y in near[x]) {
-                val b = groupOf[clear[y]]
-                if (a != b) {
-                    groups[a].near.add(b)
-                    groups[b].near.add(a)
-                }
-            }
+        val start = groups.indices.filter { groups[it].n > 0 }.toIntArray()
+        val near = neighbours(start.map { groups[it] }, min(cfg.ask, bar), isCancelled) { onProgress(it * 0.8f) }
+        for (x in start.indices) for (y in near[x]) {
+            groups[start[x]].near.add(start[y])
+            groups[start[y]].near.add(start[x])
         }
 
         // ---- join, best pair first ----
-        val queue = PriorityQueue<Pair2>(1024) { p, q -> q.score.compareTo(p.score) }
-        fun score(a: Group, b: Group): Float = if (a.n == 0 || b.n == 0) -1f else dot(a.sum, b.sum) / (a.n.toFloat() * b.n)
+        val queue = PairHeap()
+        fun score(a: Group, b: Group): Float = dot(a.sum, b.sum) / (a.n.toFloat() * b.n)
         fun offer(a: Int, b: Int) {
             val s = score(groups[a], groups[b])
-            if (s >= bar) queue.add(Pair2(a, b, groups[a].version, groups[b].version, s))
+            if (s >= bar) queue.add(s, min(a, b), max(a, b))
         }
-        for (a in groups.indices) for (b in groups[a].near) if (a < b) offer(a, b)
+        for (a in start) groups[a].near.forEach { b -> if (a < b) offer(a, b) }
         val into = IntArray(groups.size) { it }
         var steps = 0
-        while (queue.isNotEmpty()) {
+        while (queue.size > 0) {
             if (steps++ and 1023 == 0 && isCancelled()) break
-            val q = queue.poll() ?: break
-            var ga = groups[q.a]
-            var gb = groups[q.b]
-            if (!ga.alive || !gb.alive || ga.version != q.va || gb.version != q.vb) continue
-            val pa = personRoot(ga.person)
-            val pb = personRoot(gb.person)
-            if (pa != pb) {
-                if (apart[pa]?.contains(pb) == true) continue
-                if (fixed[pa] && fixed[pb]) continue
-            }
-            if (meetTooOften(ga, gb)) continue
+            val was = queue.topScore()
+            var keep = queue.topA()
+            var drop = queue.topB()
+            queue.removeTop()
+            if (!groups[keep].alive || !groups[drop].alive) continue
+            // one of the two has grown since: the pair was offered again with its new score
+            if (score(groups[keep], groups[drop]) != was) continue
+            val pa = personRoot(groups[keep].person)
+            val pb = personRoot(groups[drop].person)
+            if (!mayBeOne(pa, pb) || (pa != pb && fixed[pa] && fixed[pb])) continue
             // keep the older (input) cluster, then the bigger one
-            var keep = q.a
-            var drop = q.b
-            if ((drop < clusters.size && keep >= clusters.size) || ((drop < clusters.size) == (keep < clusters.size) && gb.n > ga.n)) {
-                keep = q.b
-                drop = q.a
-                val t = ga
-                ga = gb
-                gb = t
+            val keepKnown = keep < clusters.size
+            val dropKnown = drop < clusters.size
+            if ((dropKnown && !keepKnown) || (dropKnown == keepKnown && groups[drop].n > groups[keep].n)) {
+                val t = keep
+                keep = drop
+                drop = t
             }
             if (pa != pb) {
-                val kp = if (fixed[pa] || (!fixed[pb] && min(pa, pb) == pa)) pa else pb
+                fun rank(p: Int) = if (fixed[p]) 2 else if (p < persons.size && persons[p].shown) 1 else 0
+                val kp = if (rank(pa) != rank(pb)) (if (rank(pa) > rank(pb)) pa else pb) else min(pa, pb)
                 val dp = if (kp == pa) pb else pa
                 personParent[dp] = kp
-                val gone = apart.remove(dp)
-                if (gone != null) {
+                apart.remove(dp)?.let { gone ->
                     apart.getOrPut(kp) { HashSet() }.addAll(gone)
                     for (o in gone) apart[o]?.let { it.remove(dp); it.add(kp) }
                 }
+                val x = photosOf[kp]
+                val y = photosOf[dp]
+                photosOf[kp] = if (x == null) y else if (y == null) x else if (x.size >= y.size) x.apply { addAll(y) } else y.apply { addAll(x) }
+                photosOf[dp] = null
             }
-            add(ga.sum, gb.sum)
-            ga.n += gb.n
-            if (gb.photos.size > ga.photos.size) {
-                gb.photos.addAll(ga.photos)
-                ga.photos = gb.photos
-            } else {
-                ga.photos.addAll(gb.photos)
-            }
+            val ga = groups[keep]
+            val gb = groups[drop]
+            ga.add(gb.sum, gb.n)
             gb.alive = false
             into[drop] = keep
-            ga.version++
-            for (o in gb.near) {
-                val go = groups[o]
-                go.near.remove(drop)
+            gb.near.forEach { o ->
+                groups[o].near.remove(drop)
                 if (o != keep) {
-                    go.near.add(keep)
+                    groups[o].near.add(keep)
                     ga.near.add(o)
                 }
             }
             ga.near.remove(drop)
-            gb.near = HashSet()
-            for (o in ga.near) if (groups[o].alive) offer(keep, o)
+            gb.near = IntSet()
+            gb.sum = NOTHING
+            ga.near.forEach { o -> offer(keep, o) }
         }
         onProgress(0.9f)
         fun groupRoot(g: Int): Int {
@@ -228,7 +229,7 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         for (i in faces.indices) if (groupOf[i] >= 0) groupOf[i] = groupRoot(groupOf[i])
 
         // ---- weak faces: only a clear winner ----
-        val big = groups.indices.filter { groups[it].alive && groups[it].n > 0 }
+        val big = groups.indices.filter { groups[it].alive && groups[it].n > 1 }
         val weakBar = cfg.weakAssign + (bar - cfg.join)
         for (i in faces.indices) {
             if (groupOf[i] >= 0) continue
@@ -239,7 +240,6 @@ class PeopleClusterer(private val cfg: Config = Config()) {
             var secondS = -1f
             for (g in big) {
                 val gr = groups[g]
-                if (gr.n < 2) continue
                 val s = dot(gr.sum, f.emb) / gr.n
                 val samePerson = best >= 0 && personRoot(gr.person) == personRoot(groups[best].person)
                 if (s > bestS) {
@@ -250,33 +250,28 @@ class PeopleClusterer(private val cfg: Config = Config()) {
                     secondS = s
                 }
             }
-            if (best >= 0 && bestS >= weakBar && bestS - secondS >= cfg.weakMargin && f.photo !in groups[best].photos) {
-                groupOf[i] = best
-                groups[best].photos.add(f.photo)
-            }
+            if (best < 0 || bestS < weakBar || bestS - secondS < cfg.weakMargin) continue
+            val photos = photosOf[personRoot(groups[best].person)]
+            if (photos == null || !photos.add(f.photo)) continue // already in this photo with another face
+            groupOf[i] = best
         }
 
         // ---- questions: alike, but not enough to be sure ----
         val bestPair = HashMap<Long, Float>()
-        val personPhotos = HashMap<Int, Int>()
-        for (g in groups) if (g.alive) personPhotos.merge(personRoot(g.person), g.photos.size, Int::plus)
         for (a in groups.indices) {
             val ga = groups[a]
             if (!ga.alive) continue
-            for (b in ga.near) {
-                if (b <= a || !groups[b].alive) continue
+            ga.near.forEach { b ->
                 val gb = groups[b]
                 val pa = personRoot(ga.person)
                 val pb = personRoot(gb.person)
-                if (pa == pb || apart[pa]?.contains(pb) == true) continue
-                val na = personPhotos[pa] ?: 0
-                val nb = personPhotos[pb] ?: 0
-                if (max(na, nb) < 3 || min(na, nb) < 2) continue
-                if (meetTooOften(ga, gb)) continue
-                val s = score(ga, gb)
-                if (s < cfg.ask) continue
-                val key = min(pa, pb).toLong() shl 32 or max(pa, pb).toLong()
-                if (s > (bestPair[key] ?: -1f)) bestPair[key] = s
+                val na = photosOf[pa]?.size ?: 0
+                val nb = photosOf[pb]?.size ?: 0
+                if (b > a && gb.alive && pa != pb && max(na, nb) >= 3 && min(na, nb) >= 2) {
+                    val s = score(ga, gb)
+                    val key = min(pa, pb).toLong() shl 32 or max(pa, pb).toLong()
+                    if (s >= cfg.ask && s > (bestPair[key] ?: -1f) && mayBeOne(pa, pb)) bestPair[key] = s
+                }
             }
         }
 
@@ -312,10 +307,11 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         )
     }
 
-    /** True when the two groups appear in the same photos more than collages would explain. */
-    private fun meetTooOften(a: Group, b: Group): Boolean {
-        val s = if (a.photos.size <= b.photos.size) a.photos else b.photos
-        val l = if (s === a.photos) b.photos else a.photos
+    /** True when two people appear in the same photos more than collages would explain. */
+    private fun meetTooOften(a: Set<Long>?, b: Set<Long>?): Boolean {
+        if (a == null || b == null) return false
+        val s = if (a.size <= b.size) a else b
+        val l = if (s === a) b else a
         val allowed = (cfg.sharedPhotos * s.size).toInt()
         var shared = 0
         for (p in s) if (p in l && ++shared > allowed) return true
@@ -343,23 +339,27 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         return (med + 4f * dev).coerceIn(cfg.join, cfg.join + cfg.maxRaise)
     }
 
-    /** For every clear face the positions (in [clear]) of its most similar faces above [floor]. */
+    /**
+     * For every group the positions of its most similar groups above [floor]. The product of two mean
+     * vectors is the average similarity over all pairs, so known clusters count as one item and a
+     * later run only costs as much as there are clusters and new faces.
+     */
     private fun neighbours(
-        faces: List<Face>, clear: IntArray, floor: Float, isCancelled: () -> Boolean, onProgress: (Float) -> Unit,
+        groups: List<Group>, floor: Float, isCancelled: () -> Boolean, onProgress: (Float) -> Unit,
     ): Array<IntArray> {
-        val n = clear.size
+        val n = groups.size
         val out = Array(n) { IntArray(0) }
         if (n < 2) return out
-        val dim = faces[clear[0]].emb.size
+        val dim = groups[0].sum.size
         val all = FloatArray(n * dim)
-        for (i in 0 until n) System.arraycopy(faces[clear[i]].emb, 0, all, i * dim, dim)
+        for (i in 0 until n) for (d in 0 until dim) all[i * dim + d] = groups[i].sum[d] / groups[i].n
         val next = java.util.concurrent.atomic.AtomicInteger(0)
         val done = java.util.concurrent.atomic.AtomicInteger(0)
         var failure: Throwable? = null
         val workers = (0 until max(1, min(cfg.threads, n / 64 + 1))).map { t ->
             Thread {
                 try {
-                    val k = cfg.neighbours
+                    val k = if (n > 16_000) cfg.neighbours * 2 / 3 else cfg.neighbours
                     val sim = FloatArray(k)
                     val idx = IntArray(k)
                     while (!isCancelled()) {
@@ -408,9 +408,7 @@ class PeopleClusterer(private val cfg: Config = Config()) {
             return s
         }
 
-        private fun add(to: FloatArray, v: FloatArray) {
-            for (i in to.indices) to[i] += v[i]
-        }
+        private val NOTHING = FloatArray(0)
 
         /** Scales [v] to length 1 in place; false when it has no direction. */
         fun normalize(v: FloatArray): Boolean {
@@ -421,5 +419,126 @@ class PeopleClusterer(private val cfg: Config = Config()) {
             for (i in v.indices) v[i] = (v[i] / n).toFloat()
             return true
         }
+    }
+}
+
+/** Small set of numbers >= 0 without boxing: a big album holds millions of neighbours. */
+private class IntSet {
+    private var keys = IntArray(0)
+    private var used = 0 // filled places, removed ones included
+
+    fun add(v: Int) {
+        if (keys.isEmpty() || used * 3 >= keys.size * 2) rebuild()
+        var free = -1
+        var i = spot(v)
+        while (true) {
+            val k = keys[i]
+            if (k == v + 1) return
+            if (k == GONE && free < 0) free = i
+            if (k == 0) {
+                if (free < 0) {
+                    free = i
+                    used++
+                }
+                keys[free] = v + 1
+                return
+            }
+            i = (i + 1) and (keys.size - 1)
+        }
+    }
+
+    fun remove(v: Int) {
+        if (keys.isEmpty()) return
+        var i = spot(v)
+        while (keys[i] != 0) {
+            if (keys[i] == v + 1) {
+                keys[i] = GONE
+                return
+            }
+            i = (i + 1) and (keys.size - 1)
+        }
+    }
+
+    /** Do not change the set inside [f]. */
+    inline fun forEach(f: (Int) -> Unit) {
+        for (k in items()) if (k > 0) f(k - 1)
+    }
+
+    fun items(): IntArray = keys
+
+    private fun spot(v: Int): Int = (v * -0x61c88647 ushr 7) and (keys.size - 1)
+
+    private fun rebuild() {
+        val old = keys
+        val live = old.count { it > 0 }
+        var size = 8
+        while (size < live * 3) size *= 2
+        keys = IntArray(size)
+        used = 0
+        for (k in old) if (k > 0) {
+            var i = spot(k - 1)
+            while (keys[i] != 0) i = (i + 1) and (size - 1)
+            keys[i] = k
+            used++
+        }
+    }
+
+    private companion object {
+        const val GONE = -1
+    }
+}
+
+/** Pairs ordered by score, best on top; plain arrays because there can be millions. */
+private class PairHeap {
+    private var score = FloatArray(1024)
+    private var a = IntArray(1024)
+    private var b = IntArray(1024)
+    var size = 0
+        private set
+
+    fun topScore() = score[0]
+    fun topA() = a[0]
+    fun topB() = b[0]
+
+    fun add(s: Float, x: Int, y: Int) {
+        if (size == score.size) {
+            score = score.copyOf(size * 2)
+            a = a.copyOf(size * 2)
+            b = b.copyOf(size * 2)
+        }
+        var i = size++
+        while (i > 0) {
+            val up = (i - 1) / 2
+            if (score[up] >= s) break
+            move(up, i)
+            i = up
+        }
+        set(i, s, x, y)
+    }
+
+    fun removeTop() {
+        size--
+        if (size == 0) return
+        val s = score[size]
+        val x = a[size]
+        val y = b[size]
+        var i = 0
+        while (true) {
+            var c = 2 * i + 1
+            if (c >= size) break
+            if (c + 1 < size && score[c + 1] > score[c]) c++
+            if (score[c] <= s) break
+            move(c, i)
+            i = c
+        }
+        set(i, s, x, y)
+    }
+
+    private fun move(from: Int, to: Int) = set(to, score[from], a[from], b[from])
+
+    private fun set(i: Int, s: Float, x: Int, y: Int) {
+        score[i] = s
+        a[i] = x
+        b[i] = y
     }
 }
