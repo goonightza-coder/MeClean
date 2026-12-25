@@ -24,32 +24,33 @@ fam = load("family"); k = fam["clear"]; E, L, P = fam["emb"][k], fam["lab"][k], 
 print("family: clear", k.sum(), "labelled", (L >= 0).sum(), "days", (T.max() - T.min()) / 1440)
 ids = [i for i in np.unique(L) if i >= 0 and (L == i).sum() >= 5]; cen = np.array([E[L == i].mean(0) for i in ids]); C = cen @ cen.T
 print("mean similarity of true people:"); print("  own  ", " ".join(f"{((E[L==i]@E[L==i].T).sum()-(L==i).sum())/((L==i).sum()*((L==i).sum()-1)):.2f}" for i in ids)); np.fill_diagonal(C, -1); print("  worst", " ".join(f"{v:.2f}" for v in C.max(1))); print("  n    ", " ".join(str((L == i).sum()) for i in ids))
-bars = np.arange(.40, .70, .04)
-def variants(E, L, P, tag, bars=bars):
-    S = E @ E.T; run(S, P, L, tag + " plain", bars)
-    # strict groups first, one vote each
-    X = 1 - S.copy(); X[P[:, None] == P[None]] = 2; np.fill_diagonal(X, 0); X = np.clip((X + X.T) / 2, 0, None)
-    g = fcluster(linkage(squareform(X, checks=False), "average"), 1 - .60, "distance") - 1; U = np.array([E[g == i].mean(0) for i in range(g.max() + 1)]); n = np.bincount(g)
-    print(f"  strict groups {len(U)}, {score(L, g)}")
-    mu = norm(U).mean(0)
-    for b in (0.5, 1.0): Q = norm(E - b * mu); run(Q @ Q.T, P, L, f"{tag} centred x{b}", np.arange(.24, .60, .06))
-    # own level: how alike a face is to its nearest other groups (CSLS)
-    A = E @ norm(U).T; A[np.arange(len(E)), g] = -1
-    for K in (5, 10, 20):
-        if len(U) <= K + 2: continue
-        r = np.sort(A, 1)[:, -K:].mean(1)
-        for w in (0.5, 1.0): run(S - w * (r[:, None] + r[None]) / 2, P, L, f"{tag} csls{K} x{w}", np.arange(.0, .42, .06) + (0.15 if w == .5 else 0))
-    # known strangers: faces that share a photo
-    same = P[:, None] == P[None]; np.fill_diagonal(same, False); h = E @ mu / np.linalg.norm(mu)
-    i, j = np.where(np.triu(same)); s = S[i, j]
-    if len(s) > 30:
-        a = np.c_[np.ones(len(s)), h[i] * h[j], h[i] + h[j]]; w = np.linalg.lstsq(a, s, rcond=None)[0]; print(f"  strangers in a photo {len(s)}: mean {s.mean():.3f} sd {s.std():.3f}; explained by commonness {1-((s-a@w)**2).mean()/s.var():.2f}, weights {w.round(3)}")
-        m = w[0] + w[1] * h[:, None] * h[None] + w[2] * (h[:, None] + h[None]); run(S - m, P, L, tag + " minus stranger level", np.arange(.12, .50, .05))
-variants(E, L, P, "family")
-fg = load("fgnet"); cf = load("cfp"); rng = np.random.default_rng(1); acc = {}
-def album(r):
-    who = r.choice(np.unique(fg["lab"]), 12, replace=False); a = np.isin(fg["lab"], who) & fg["clear"]
-    ot = r.choice(np.unique(cf["lab"]), 30, replace=False); b = np.isin(cf["lab"], ot) & cf["clear"]
-    return np.r_[fg["emb"][a], cf["emb"][b]], np.r_[fg["lab"][a], cf["lab"][b] + 1000], np.arange(a.sum() + b.sum()), np.r_[fg["day"][a], cf["day"][b]]
-for t in range(2):
-    E, L, P, T = album(rng); print(f"growing up, album {t}: {len(E)} faces"); variants(E, L, P, "fg")
+mu = 0.5 * norm(np.array([E[L == i].mean(0) for i in np.unique(L[L >= 0])])).mean(0)
+A = norm(fam["emb"] - mu); lab, ph, tm, cl = fam["lab"], fam["photo"], fam["day"], fam["clear"]
+cen = np.array([A[(lab == i) & cl].mean(0) for i in ids])
+# every labelled face that is not clear, and clear ones too (left out of their own person) as a check
+for tag, pick in (("weak", (lab >= 0) & ~cl), ("side", (lab >= 0) & ~cl & (fam["front"] < .45)), ("clear", (lab >= 0) & cl)):
+    q = np.where(pick)[0]; S = A[q] @ cen.T
+    if tag == "clear":
+        for a, x in enumerate(q):
+            if lab[x] in ids: k = ids.index(lab[x]); m = (lab == lab[x]) & cl; n = m.sum(); S[a, k] = (cen[k] * n - A[x]) @ A[x] / (n - 1)
+    B = {}
+    for name in ("colour", "body"):
+        X = fam[name]; M = np.full((len(q), len(ids)), np.nan)
+        for a, x in enumerate(q):
+            if not fam["hasbody"][x]: continue
+            for b, i in enumerate(ids):
+                m = (lab == i) & cl & fam["hasbody"] & (np.abs(tm - tm[x]) <= 90) & (ph != ph[x])
+                if m.any(): M[a, b] = np.sort(X[m] @ X[x])[-3:].mean()
+        B[name] = M
+    for a, x in enumerate(q):  # someone already in this photo with a clear face
+        for b, i in enumerate(ids):
+            if ((lab == i) & cl & (ph == ph[x]) & (np.arange(len(lab)) != x)).any(): S[a, b] = -1
+    true = lab[q]; has = np.array([t in ids for t in true])
+    print(f"{tag}: {len(q)} faces, own person known for {has.sum()}, clothes seen for {np.isfinite(B['colour']).any(1).sum()}")
+    f0 = lambda name, mid, w: np.where(np.isfinite(B[name]), w * (B[name] - mid), 0.0)
+    for name, X in (("face", S), ("face+colour .2", S + f0("colour", .6, .2)), ("face+colour .4", S + f0("colour", .6, .4)), ("face+body .3", S + f0("body", .33, .3)), ("face+body .5", S + f0("body", .33, .5)),
+                    ("face+both", S + f0("colour", .6, .2) + f0("body", .33, .3)), ("face+both x1.5", S + f0("colour", .6, .3) + f0("body", .33, .45)), ("face+both up only", S + np.maximum(0, f0("colour", .6, .25)) + np.maximum(0, f0("body", .33, .4)))):
+        r = np.argsort(-X, 1); s1 = np.take_along_axis(X, r, 1); right = np.array(ids)[r[:, 0]] == true; line = []
+        for t, mg in ((.25, .05), (.25, .10), (.30, .05), (.30, .10), (.35, .10)):
+            g = (s1[:, 0] >= t) & (s1[:, 0] - s1[:, 1] >= mg); line.append(f"{t}/{mg}: {g.mean()*100:3.0f}% right {right[g].mean()*100:5.1f}%")
+        print(f"   {name:18s} first {right.mean()*100:.0f}% | " + " | ".join(line))
