@@ -7,16 +7,31 @@ permissions:
 jobs:
   convert:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
-      - name: Look
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11", cache: pip, cache-dependency-path: tools/face/requirements.txt}
+      - run: pip install -q -r tools/face/requirements.txt 2>&1 | tail -3
+      - name: Harder tests
         run: |
-          curl -sSL -o /tmp/g.html http://chenlab.ece.cornell.edu/people/Andy/GallagherDataset.html
-          python3 -c "
-          import re;t=open('/tmp/g.html',encoding='latin1').read()
-          print(sorted(set(re.findall(r'(?:href|src)=\"?([^\" >]+)',t)))[:60])
-          b=re.sub(r'<style.*?</style>|<!--.*?-->','',t,flags=re.S);print(re.sub(r'\s+',' ',re.sub(r'<[^>]+>',' ',b))[:5000])"
-          curl -sSL -o /tmp/f.zip https://yanweifu.github.io/FG_NET_data/FGNET.zip; ls -la /tmp/f.zip; unzip -l /tmp/f.zip | head -30
-          curl -sSL https://yanweifu.github.io/FG_NET_data/index.html | sed 's/<[^>]*>/ /g' | tr -s ' \n' | head -c 1500
-          curl -sSL -o /tmp/c.zip http://www.cfpw.io/cfp-dataset.zip; ls -la /tmp/c.zip; unzip -l /tmp/c.zip | grep -v "/\._" | sed -n '1,30p'; unzip -l /tmp/c.zip | grep -i "txt\|readme" | grep -v "fiducials\|__MAC" | head -20
-          curl -sSL http://www.cfpw.io/ | sed 's/<[^>]*>/ /g' | tr -s ' \n' | head -c 1500
+          bash scripts/fetch-model.sh > /dev/null; mkdir -p /tmp/set/fgnet /tmp/set/cfp /tmp/set/gallagher /tmp/hard; cd /tmp/set
+          curl -sSL -o f.zip https://yanweifu.github.io/FG_NET_data/FGNET.zip && unzip -qo f.zip -d fgnet
+          curl -sSL -o c.zip http://www.cfpw.io/cfp-dataset.zip && unzip -qo c.zip -d cfp
+          B=http://chenlab.ece.cornell.edu; curl -sSL -o g.html $B/people/Andy/GallagherDataset.html
+          grep -oiE '(href|src)="?[^" >]+' g.html | grep -viE '\.jpg' | sort -u | head; grep -oiE '(href|src)="?[^" >]+\.txt' g.html | sort -u
+          python - <<'P'
+          import re, os, concurrent.futures as cf, urllib.request, urllib.parse
+          t = open('g.html', encoding='latin1').read(); base = 'http://chenlab.ece.cornell.edu/people/Andy/GallagherDataset.html'
+          def get(u, f):
+              try: open(f, 'wb').write(urllib.request.urlopen(urllib.parse.urljoin(base, u), timeout=60).read())
+              except Exception as e: print(u, e)
+          for u in sorted(set(re.findall(r'(?:href|src)="?([^" >]+\.txt)', t, re.I))):
+              get(u, 'gallagher/' + os.path.basename(u)); x = open('gallagher/' + os.path.basename(u), encoding='latin1').read(); print(u, len(x)); print(x[:300])
+              if len(re.findall(r'\S+\.jpg[\t ,]+[\d.]+[\t ,]+[\d.]+', x, re.I)) > 500: open('gallagher/truth.txt', 'w').write(x)
+              elif 'http' in x: urls = [l.strip() for l in x.split() if l.lower().endswith('.jpg')]
+          print(len(urls), urls[:2])
+          with cf.ThreadPoolExecutor(3) as p: list(p.map(lambda u: get(u, 'gallagher/' + os.path.basename(u)), urls))
+          P
+          ls gallagher | wc -l; cd - > /dev/null; cp app/src/main/assets/*.tflite /tmp/hard/
+          PYTHONPATH=tools/face python tools/face/hard.py /tmp/hard /tmp/set /tmp/hard 2>&1 | grep -v "^20\|^E0000\|^WARNING\|^To enable\|^INFO"
