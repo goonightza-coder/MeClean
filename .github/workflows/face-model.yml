@@ -7,84 +7,10 @@ permissions:
 jobs:
   convert:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: {python-version: "3.11", cache: pip, cache-dependency-path: tools/face/requirements.txt}
-      - run: pip install -q -r tools/face/requirements.txt 2>&1 | tail -3
-      - name: Models
+      - name: Probe
         run: |
-          GIT_LFS_SKIP_SMUDGE=1 git clone -q --depth 1 https://github.com/opencv/opencv_zoo /tmp/zoo
-          cd /tmp/zoo && git lfs pull -I "models/face_detection_yunet/face_detection_yunet_2023mar.onnx,models/face_recognition_sface/face_recognition_sface_2021dec.onnx"
-          echo "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4  models/face_detection_yunet/face_detection_yunet_2023mar.onnx" | sha256sum -c
-          echo "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79  models/face_recognition_sface/face_recognition_sface_2021dec.onnx" | sha256sum -c
-      - name: Convert
-        run: python tools/face/convert.py /tmp/zoo /tmp/out && ls -la /tmp/out
-      - name: Same TFLite version as the app
-        run: |
-          python -m venv /tmp/v16 && /tmp/v16/bin/pip install -q tensorflow-cpu==2.16.1 2>&1 | tail -1
-          /tmp/v16/bin/python - <<'P' 2>&1 | grep -v "^20\|E0000"
-          import tensorflow as tf, numpy as np
-          for n in ("face_yunet", "face_sface", "face_sface_dyn"):
-              i = tf.lite.Interpreter(f"/tmp/out/{n}.tflite"); i.allocate_tensors(); d = i.get_input_details()[0]
-              i.set_tensor(d["index"], np.full(d["shape"], 100, np.float32)); i.invoke()
-              print("TF", tf.__version__, n, "ok", [(o["name"], list(o["shape"]), float(np.abs(i.get_tensor(o["index"])).max())) for o in i.get_output_details()])
-          P
-      - name: LFW
-        run: |
-          python - <<'P'
-          from sklearn.datasets import fetch_lfw_people
-          fetch_lfw_people(data_home="/tmp/lfw", funneled=False, min_faces_per_person=60, resize=0.1)
-          P
-          find /tmp/lfw -maxdepth 2
-      - uses: actions/cache@v4
-        id: emb
-        with: {path: /tmp/emb, key: "emb-${{ hashFiles('tools/face/evaluate.py', 'tools/face/convert.py') }}"}
-      - name: Evaluate
-        if: steps.emb.outputs.cache-hit != 'true'
-        run: mkdir -p /tmp/emb && python tools/face/evaluate.py /tmp/out /tmp/lfw/lfw_home/lfw /tmp/emb 2>&1 | grep -v "^20\|^E0000\|^WARNING\|^To enable"
-      - name: Cluster
-        run: |
-          kotlinc app/src/main/java/com/meclean/app/face/PeopleClusterer.kt tools/face/Measure.kt -include-runtime -d /tmp/m.jar 2>&1 | grep -v warning || true
-          java -Xmx4g -cp /tmp/m.jar MeasureKt /tmp/emb
-      - name: Store the models
-        run: |
-          sha256sum /tmp/out/face_yunet.tflite /tmp/out/face_sface.tflite
-          if [ ! -f app/src/main/assets/face_sface.tflite ]; then
-            cp /tmp/out/face_yunet.tflite /tmp/out/face_sface.tflite app/src/main/assets/
-            git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add app/src/main/assets/face_*.tflite && git commit -qm "ข้อ 1: โมเดลใบหน้าที่แปลงแล้ว (YuNet, SFace)" && git push -q
-          fi
-      - uses: actions/setup-java@v4
-        with: {distribution: temurin, java-version: "17"}
-      - uses: gradle/actions/setup-gradle@v4
-        with: {gradle-version: "8.14.3"}
-      - name: Build
-        run: |
-          yes | "$ANDROID_HOME"/cmdline-tools/latest/bin/sdkmanager "platforms;android-35" "build-tools;35.0.0" > /dev/null || true
-          bash scripts/fetch-model.sh > /dev/null || true
-          gradle assembleRelease -Pemulator --no-daemon -q 2>&1 | grep -E "^e:|FAILED|rror" || true
-          ls -la app/build/outputs/apk/release
-          keytool -genkeypair -keystore /tmp/test.jks -storepass android -keypass android -alias t -keyalg RSA -validity 100 -dname CN=test
-          BT="$ANDROID_HOME/build-tools/35.0.0"
-          "$BT/zipalign" -p -f 4 app/build/outputs/apk/release/*.apk /tmp/a.apk
-          "$BT/apksigner" sign --ks /tmp/test.jks --ks-pass pass:android --out /tmp/test.apk /tmp/a.apk
-      - name: Emulator
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
-          sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
-      - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          target: google_apis
-          arch: x86_64
-          cores: 4
-          ram-size: 4096M
-          disk-size: 6G
-          profile: pixel_7
-          disable-animations: true
-          script: python tools/face/emulator.py /tmp/lfw/lfw_home/lfw /tmp/test.apk /tmp/shots 2>&1
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: {name: shots, path: /tmp/shots, retention-days: 1}
+          for u in http://chenlab.ece.cornell.edu/people/Andy/GallagherDataset.html http://chenlab.ece.cornell.edu/downloads.html https://yanweifu.github.io/FG_NET_data/index.html https://yanweifu.github.io/FG_NET_data/FGNET.zip http://yanweifu.github.io/FG_NET_data/FGNET.zip http://www.cfpw.io/ http://www.cfpw.io/cfp-dataset.zip https://people.eecs.berkeley.edu/~nzhang/piper.html https://www.fgnet.rsunit.com/ http://whdeng.cn/CALFW/index.html ; do
+            echo "== $u"; curl -sSL -m 60 -r 0-3000000 -o /tmp/x -w '%{http_code} %{size_download} %{content_type} %{url_effective}\n' "$u" || true
+            file /tmp/x | cut -c1-120; grep -aoiE 'href="[^"]*(zip|tar|gz|rar|tgz)[^"]*"' /tmp/x | head -8; done
