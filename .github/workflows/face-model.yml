@@ -13,7 +13,11 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "3.11", cache: pip, cache-dependency-path: tools/face/requirements.txt}
       - run: pip install -q -r tools/face/requirements.txt 2>&1 | tail -3
+      - uses: actions/cache@v4
+        id: hard
+        with: {path: /tmp/hard/*.bin, key: "emb-hard-${{ hashFiles('tools/face/hard.py', 'tools/face/facelib.py') }}"}
       - name: Harder tests
+        if: steps.hard.outputs.cache-hit != 'true'
         run: |
           bash scripts/fetch-model.sh > /dev/null; mkdir -p /tmp/set/fgnet /tmp/set/cfp /tmp/set/gallagher /tmp/hard; cd /tmp/set
           curl -sSL -o f.zip https://yanweifu.github.io/FG_NET_data/FGNET.zip && unzip -qo f.zip -d fgnet
@@ -35,3 +39,5 @@ jobs:
           P
           ls gallagher | wc -l; cd - > /dev/null; cp app/src/main/assets/*.tflite /tmp/hard/
           PYTHONPATH=tools/face python tools/face/hard.py /tmp/hard /tmp/set /tmp/hard 2>&1 | grep -v "^20\|^E0000\|^WARNING\|^To enable\|^INFO"
+      - name: Explore
+        run: python tools/face/explore.py /tmp/hard
