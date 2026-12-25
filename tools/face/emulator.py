@@ -86,30 +86,66 @@ def judge(tagname):
     print("   apart", c.execute("SELECT COUNT(*) FROM apart").fetchone(), "questions", c.execute("SELECT a,b,score FROM question").fetchall())
 judge("after the search")
 
-t = texts(); first = [b for a, b in t if a.startswith("คนที่")]
-if first:
-    b = first[0]; sh(f"adb shell input tap {(b[0]+b[2])//2} {b[1]-120}"); time.sleep(4); show("person")
-    tap("แก้ชื่อ"); show("rename"); sh("adb shell input text Mae"); time.sleep(1); tap("บันทึก", 4); show("renamed")
-    g = tap("เดี่ยว", 3); show("alone")
+def bounds(tagname):
+    size = sh("adb shell wm size").split()[-1]
+    print(f"~~~ {tagname} on {size}:", "; ".join(f"{a[:26]}@{b}" for a, b in texts()))
+def cell(name):  # the picture above a person's name
+    for _ in range(3):
+        for a, b in texts():
+            if a == name: sh(f"adb shell input tap {(b[0]+b[2])//2} {b[1]-90}"); time.sleep(3); return True
+        time.sleep(1)
+    print("!! no person", name)
+def back(k=1):
+    for _ in range(k): sh("adb shell input keyevent 4"); time.sleep(2)
+def sql(q):  # the app must be stopped
+    print(sh(f"adb shell \"sqlite3 /data/data/com.meclean.app/databases/people.db '{q}'\"").strip())
+MAIN = "adb shell am start -W -n com.meclean.app/.MainActivity"
+bounds("people")
+if cell("คนที่ 1"):
+    show("person"); bounds("person")
+    friend = next((a.split("กับ ")[1].rsplit(" ", 1)[0] for a, _ in texts() if a.startswith("กับ ")), None)
+    tap("แก้ชื่อ"); show("rename"); sh("adb shell input text Mae"); time.sleep(1); tap("บันทึก", 4); tap("เดี่ยว", 3)
     w = [b for a, b in texts() if "20" in a and a[-4:].isdigit()]
     if w:
         y = w[-1][3] + 150; sh(f"adb shell input swipe 200 {y} 200 {y} 900"); time.sleep(1.5); show("picked"); tap("ไม่ใช่คนนี้", 6); show("removed one")
-    tap("รวมกับคนอื่น", 3); show("merge dialog"); sh("adb shell input keyevent 4"); time.sleep(1)
-    sh("adb shell input keyevent 4"); time.sleep(3)
+    tap("รวมกับคนอื่น", 3); show("merge dialog"); back(2)
 judge("after rename and one removal")
-show("people again"); tap("อยู่ด้วยกัน"); t = show("together")
-c = [b for a, b in t if a.endswith("รูป") and a.split()[0].isdigit()][:2]
-for b in c: sh(f"adb shell input tap {(b[0]+b[2])//2} {b[1]-150}"); time.sleep(1)
-show("two picked"); tap("ดูรูปที่อยู่ด้วยกัน", 4); show("together photos"); sh("adb shell input keyevent 4"); time.sleep(2)
-tap("มีรูปมากสุด"); sh("adb shell input swipe 500 1800 500 300 300"); time.sleep(2); tap("ยังไม่แน่ใจ", 5); show("unsure"); sh("adb shell input keyevent 4"); time.sleep(2)
-sh("adb shell input swipe 500 300 500 1900 300"); time.sleep(1)
-if tap("ช่วยยืนยัน", 3): show("ask"); tap("ไม่ใช่ คนละคน", 3); show("ask 2"); sh("adb shell input keyevent 4"); time.sleep(2)
-sh("adb shell input keyevent 4"); time.sleep(3); show("home after")
-tap("ตั้งค่า", 3)
-for _ in range(4): sh("adb shell input swipe 500 1800 500 300 200")
+tap("อยู่ด้วยกัน"); cell("Mae"); cell(friend); show("two picked"); tap("ดูรูปที่อยู่ด้วยกัน", 4); show("together photos"); back()
+tap("มีรูปมากสุด"); sh("adb shell input swipe 500 1800 500 300 300"); time.sleep(2); tap("ยังไม่แน่ใจ", 6); show("unsure"); bounds("unsure")
+sh("adb shell input tap 160 480"); time.sleep(3); show("who is it"); sh("adb shell input keyevent 4"); time.sleep(1); back()
+
+# questions rarely come up with such clean pictures: put two in by hand
+sh("adb shell am force-stop com.meclean.app"); time.sleep(1)
+sql("INSERT INTO question SELECT MIN(a.id,b.id),MAX(a.id,b.id),0.71 FROM person a, person b WHERE a.number=2 AND b.number=3;")
+sql("INSERT INTO question SELECT MIN(a.id,b.id),MAX(a.id,b.id),0.64 FROM person a, person b WHERE a.number=4 AND b.number=5;")
+sql("INSERT INTO question SELECT MIN(a.id,b.id),MAX(a.id,b.id),0.60 FROM person a, person b WHERE a.number=6 AND b.number=7;")
+sh(MAIN); time.sleep(5); show("home with questions"); bounds("home"); tap("คนในรูป", 3); tap("ช่วยยืนยัน", 3); show("ask"); bounds("ask")
+tap("ไม่ใช่ คนละคน", 3); show("ask 2"); tap("ใช่ คนเดียวกัน", 4); show("ask 3"); tap("ข้ามไป", 4); show("ask done"); back()
+judge("after answers (4 and 5 joined on purpose)")
+
+# new photos later: only those are looked at, everything decided stays
+for k, d in enumerate(people[:3]):
+    for f in pool[d][8:10]: save(read(f, 800), [tag(d)])
+new = sorted(glob.glob("/tmp/album/*"))[-6:]
+for f in new: sh(f"adb push '{f}' /sdcard/Pictures/album/"); truth[os.path.basename(f)] = re.search("__(.*)\\.jpg", f)[1].split("+")
+sh("adb shell content call --method scan_volume --uri content://media --arg external_primary"); time.sleep(5)
+back(); tap("คนในรูป", 20); show("after 6 new photos"); judge("after 6 new photos")
+
+# stop in the middle, start again, close the app while it runs
+sh("adb shell am force-stop com.meclean.app"); sql("DELETE FROM photo;"); sh(MAIN); time.sleep(5); tap("คนในรูป", 5); show("everything again")
+tap("หยุด", 0.3); show("stopped"); time.sleep(4); show("stopped 2"); tap("ยังไม่ได้ตรวจ", 3); show("going on"); sh("adb shell input keyevent 3"); time.sleep(5)
+print("notification:", sh("adb shell dumpsys notification --noredact | grep -A1 -E 'android.(title|text)=' | grep -i 'รูป' | head -4"), "service:", sh("adb shell dumpsys activity services com.meclean.app | grep -c PeopleService"), "awake:", sh("adb shell dumpsys power | grep MeClean"))
+time.sleep(50); print("service after the end:", sh("adb shell dumpsys activity services com.meclean.app | grep -c PeopleService"), "awake:", sh("adb shell dumpsys power | grep MeClean")); sh(MAIN); time.sleep(4); show("back again"); judge("after all of that")
+
+back(); tap("ตั้งค่า", 3)
+for _ in range(5): sh("adb shell input swipe 500 1800 500 300 200")
 time.sleep(1); show("settings"); tap("ปิดและลบ", 2); show("wipe dialog")
 bs = [b for a, b in texts() if a == "ปิดและลบ"]
 if bs: b = bs[-1]; sh(f"adb shell input tap {(b[0]+b[2])//2} {(b[1]+b[3])//2}"); time.sleep(5)
-show("wiped"); print("files left:", sh("adb shell ls -la /data/data/com.meclean.app/databases /data/data/com.meclean.app/files"))
-print("CRASHES:", sh("adb logcat -d | grep -E 'FATAL|AndroidRuntime|com.meclean.*Exception' | head -40") or "none")
-print(sh("adb logcat -d | grep -i 'tflite' | head -8"))
+show("wiped"); print("files left:", sh("adb shell ls -s /data/data/com.meclean.app/databases /data/data/com.meclean.app/files"))
+tap("หน้าหลัก", 3); show("home wiped")
+for size, dens in (("1080x2412", 480), ("1080x2412", 420), ("720x1280", 320), ("720x1600", 320)):
+    sh(f"adb shell wm size {size}; adb shell wm density {dens}"); time.sleep(4); sh(MAIN); time.sleep(3); bounds(f"home density {dens}")
+print("CRASHES:", sh("adb logcat -d -b crash | head -60") or "none")
+print("ANR:", sh("adb logcat -d | grep -E 'ANR in|not responding' | head") or "none")
+print(sh("adb logcat -d | grep -iE 'tflite|XNNPACK' | head -8"))
