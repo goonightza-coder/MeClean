@@ -223,7 +223,7 @@ class DocumentEngine(private val context: Context) : CategoryScanner {
         for (i in 0 until n) if (pdfSig[i] != null && isUnit(i) && exactOf[i] < 0) pdfUnits.add(i)
         for (cluster in findPdfContentClusters(pdfUnits, pdfSig)) {
             // Rendered pages only look alike (template documents such as monthly statements can
-            // match at this size), so these are reported as NEAR: shown, never auto-selected.
+            // match at this size), so these are reported as NEAR: shown, and not ticked beforehand.
             raw.add(RawGroup(MatchKind.NEAR, cluster.similarity, expandUnits(cluster.units)))
         }
 

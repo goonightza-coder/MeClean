@@ -51,6 +51,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -266,6 +268,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Rest of a big selection: one system request takes at most [MAX_REQUEST] items. */
     private var pendingQueue: List<List<MediaImage>> = emptyList()
     private var pendingDone: List<MediaImage> = emptyList()
+    private var pendingUndoRest: List<String> = emptyList()
 
     /** Text of the crash of the previous run, shown once on start (null = none). */
     private val _crashReport = MutableStateFlow<String?>(null)
@@ -276,6 +279,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
+        // picks belong to the scan they were made on: the same file may be something else in the next one
+        viewModelScope.launch {
+            result.map { it?.finishedAtMs }.distinctUntilChanged().collect {
+                _selected.value = emptySet()
+                _bulk.value = null
+            }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             _crashReport.value = CrashLog.takeReport(app)
         }
@@ -286,6 +296,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             refreshTrashInternal()
         }
         refreshStorage()
+    }
+
+    /** After a move the button offers "select all" again. */
+    private fun dropPicks(ids: Set<Long>) {
+        _selected.value = _selected.value - ids
+        _bulk.value = null
     }
 
     private fun send(e: UiEvent) {
@@ -405,16 +421,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * "Select all" for the groups on screen (current tab + filter) of the given [kinds]: every item
-     * except the one the engine recommends keeping. Lone blurry photos and empty folders are picked
+     * except the one to keep: the user's own choice in that group, else the recommended one. Lone blurry photos and empty folders are picked
      * entirely. Each duplicate group always keeps one item when moved, see [pickedItems].
      */
     fun selectAll(kinds: Set<MatchKind>) {
         val ids = _selected.value.toHashSet()
         for (g in visibleGroups(result.value, _tab.value, _filter.value)) {
             if (g.kind !in kinds || !g.kind.bulkSelectable) continue
-            for (it in g.items) {
-                if (it.recommendedKeep && !g.kind.singleItems) ids.remove(it.image.id) else ids.add(it.image.id)
+            // the user already ticked the recommended one and left another: that one is his choice to keep
+            val best = g.items.firstOrNull { it.recommendedKeep } ?: g.items.first()
+            val keep = when {
+                g.kind.singleItems -> null
+                best.image.id !in ids -> best
+                else -> g.items.firstOrNull { it.image.id !in ids } ?: best
             }
+            for (it in g.items) if (it === keep) ids.remove(it.image.id) else ids.add(it.image.id)
         }
         _selected.value = ids
         _bulk.value = _tab.value to _filter.value
@@ -519,7 +540,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             if (gone.isNotEmpty()) {
                                 val ids = gone.map { it.id }.toSet()
                                 repo.removeImages(ids)
-                                _selected.value = _selected.value - ids
+                                dropPicks(ids)
                                 message("ข้าม ${gone.size} รายการที่ถูกลบหรือย้ายไปก่อนแล้ว")
                             }
                             val parts = media.filter { it.id in alive }.chunked(MAX_REQUEST)
@@ -597,7 +618,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (res.moved.isNotEmpty()) {
                     val ids = res.moved.map { it.id }.toSet()
                     repo.removeImages(ids)
-                    _selected.value = _selected.value - ids
+                    dropPicks(ids)
                     _lastBatch.value = LastBatch(
                         batchId = res.batchId,
                         count = res.moved.size,
@@ -634,7 +655,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (done.isNotEmpty()) {
                     val ids = done.map { it.id }.toSet()
                     repo.removeImages(ids)
-                    _selected.value = _selected.value - ids
+                    dropPicks(ids)
                     _lastBatch.value = LastBatch(
                         batchId = 0L,
                         count = n,
@@ -690,7 +711,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         if (images.isNotEmpty()) {
                             val ids = images.map { it.id }.toSet()
                             repo.removeImages(ids)
-                            _selected.value = _selected.value - ids
+                            dropPicks(ids)
                             val (ni, nv) = countsOf(images)
                             _lastBatch.value = LastBatch(
                                 batchId = 0L,
@@ -711,9 +732,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     PendingAction.UNDO_SYSTEM -> {
                         if (confirmed) {
-                            _lastBatch.value = _lastBatch.value?.copy(undone = true)
+                            val rest = pendingUndoRest
                             refreshTrashInternal()
-                            message("กู้คืนแล้ว (สแกนใหม่เพื่อให้แสดงในรายการ)")
+                            if (rest.isEmpty()) {
+                                _lastBatch.value = _lastBatch.value?.copy(undone = true)
+                                message("กู้คืนแล้ว (สแกนใหม่เพื่อให้แสดงในรายการ)")
+                            } else {
+                                val still = rest.toHashSet()
+                                _lastBatch.value = _lastBatch.value?.copy(
+                                    uris = rest, count = rest.size, images = 0, videos = 0,
+                                    bytes = _trashItems.value.filter { it.contentUri in still }.sumOf { it.sizeBytes },
+                                )
+                                message("กู้คืนแล้วบางส่วน เหลืออีก ${rest.size} รายการ กดเลิกทำอีกครั้ง")
+                            }
                         }
                     }
                     PendingAction.RESTORE_SYSTEM -> {
@@ -746,7 +777,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (allDeleted) {
                 val ids = images.map { it.id }.toSet()
                 repo.removeImages(ids)
-                _selected.value = _selected.value - ids
+                dropPicks(ids)
                 val (ni, nv) = countsOf(images)
                 _lastBatch.value = LastBatch(
                     batchId = batch,
@@ -773,6 +804,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pendingTrashIds = emptyList()
         pendingQueue = emptyList()
         pendingDone = emptyList()
+        pendingUndoRest = emptyList()
         pendingSpaceBefore = null
         _busy.value = false
     }
@@ -794,9 +826,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         clearPending()
                         message("ไม่พบรายการนี้ในถังขยะแล้ว อาจกู้คืนหรือลบถาวรไปก่อนหน้านี้")
                     } else {
-                        if (uris.size > MAX_REQUEST) message("กู้คืนได้ครั้งละ $MAX_REQUEST รายการ ที่เหลือกู้ได้ในหน้าถังขยะ")
+                        if (uris.size > MAX_REQUEST) message("กู้คืนได้ครั้งละ $MAX_REQUEST รายการ กดอีกครั้งสำหรับที่เหลือ")
                         val sender = SystemTrash.restoreRequest(app, uris.take(MAX_REQUEST).map { Uri.parse(it) })
                         pendingAction = PendingAction.UNDO_SYSTEM
+                        pendingUndoRest = uris.drop(MAX_REQUEST)
                         send(UiEvent.LaunchSystem(sender))
                     }
                 } catch (e: Exception) {

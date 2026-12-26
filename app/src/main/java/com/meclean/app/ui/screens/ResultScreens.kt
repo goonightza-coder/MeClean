@@ -264,12 +264,12 @@ fun GroupsScreen(
             // "select all" was used on this very list: the button takes it back
             val undo = selectedInTab > 0 && bulk == (tab to filter)
             if (undo && tab != Category.FOLDER) {
-                val alike = kinds.any { it != MatchKind.EXACT && it != MatchKind.BLURRY }
+                val taken = shown.filter { g -> g.kind != MatchKind.EXACT && g.items.any { it.image.id in selected } }.mapTo(HashSet()) { it.kind }
                 val note = when {
-                    filter == GroupFilter.BLURRY -> "ภาพเบลอ/มืดไม่มีใบสำรอง แตะรูปเพื่อเก็บไว้ได้ กู้คืนจากถังขยะได้ประมาณ 30 วัน"
-                    !alike -> null
+                    MatchKind.BLURRY in taken -> "ภาพเบลอ/มืดที่เลือกไม่มีใบสำรอง แตะรูปเพื่อเก็บไว้ได้ กู้คืนจากถังขยะได้ประมาณ 30 วัน"
+                    taken.isEmpty() -> null
                     tab == Category.FILE -> "ไฟล์ที่แค่คล้ายกันอาจมีเนื้อหาต่างกัน แตะ \"ลบ\" เพื่อเก็บไว้ได้ กู้คืนจากถังขยะได้ประมาณ 30 วัน"
-                    else -> "${unitOf(tab)}ที่แค่คล้ายกันอาจเป็นคนละจังหวะ แตะ${unitOf(tab)}เพื่อเก็บไว้ได้ กู้คืนจากถังขยะได้ประมาณ 30 วัน"
+                    else -> "${unitOf(tab)}ที่แค่คล้ายกันอาจเป็นคนละจังหวะ แตะเพื่อเก็บไว้ได้ กลุ่มที่มีเกิน 3 ${unitOf(tab)}กด \"ตรวจสอบ\" เพื่อดูครบ กู้คืนจากถังขยะได้ประมาณ 30 วัน"
                 }
                 if (note != null) {
                     Spacer(Modifier.height(8.dp))
@@ -284,7 +284,7 @@ fun GroupsScreen(
                         when {
                             undo -> vm.unselectShown()
                             // the filter already says what is meant
-                            kinds.size == 1 || filter == GroupFilter.SIMILAR -> vm.selectAll(kinds)
+                            filter in KIND_FILTERS || (kinds.size == 1 && kinds.first().bulkByDefault) -> vm.selectAll(kinds)
                             else -> askKinds = true
                         }
                     },
@@ -312,7 +312,7 @@ fun GroupsScreen(
             Spacer(Modifier.height(4.dp))
         }
         if (askKinds) {
-            KindSheet(tab, shown, onDismiss = { askKinds = false }) { kinds ->
+            KindSheet(tab, shown, selected, onDismiss = { askKinds = false }) { kinds ->
                 askKinds = false
                 vm.selectAll(kinds)
             }
@@ -334,10 +334,13 @@ fun GroupsScreen(
     }
 }
 
+/** Chips that already say which kind is meant: "select all" does not ask again. */
+private val KIND_FILTERS = setOf(GroupFilter.EXACT, GroupFilter.SIMILAR, GroupFilter.BLURRY, GroupFilter.CONTENT, GroupFilter.NEAR)
+
 /** "เลือกอะไรบ้าง?": which kinds of groups "select all" takes. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun KindSheet(tab: Category, groups: List<DuplicateGroup>, onDismiss: () -> Unit, onPick: (Set<MatchKind>) -> Unit) {
+private fun KindSheet(tab: Category, groups: List<DuplicateGroup>, selected: Set<Long>, onDismiss: () -> Unit, onPick: (Set<MatchKind>) -> Unit) {
     val p = LocalPalette.current
     val unit = unitOf(tab)
     val byKind = remember(groups) { groups.filter { it.kind.bulkSelectable }.groupBy { it.kind }.toSortedMap() }
@@ -361,7 +364,7 @@ private fun KindSheet(tab: Category, groups: List<DuplicateGroup>, onDismiss: ()
                     MatchKind.AI_SIMILAR -> "คล้ายกัน (AI)" to "${l.size} กลุ่ม · อาจเป็นคนละจังหวะ"
                     MatchKind.BLURRY -> "ภาพเบลอ/มืด" to "ไม่มีใบสำรอง จะถูกเลือกทุกรูป"
                     MatchKind.CONTENT -> "เนื้อหาเหมือนกัน" to "${l.size} กลุ่ม · รูปในไฟล์อาจต่างกัน"
-                    MatchKind.NEAR -> "เวอร์ชันใกล้เคียง" to "${l.size} กลุ่ม · เนื้อหาต่างกันเล็กน้อย"
+                    MatchKind.NEAR -> "เวอร์ชันใกล้เคียง" to "${l.size} กลุ่ม · อาจเป็นคนละฉบับ เปิดดูก่อนลบ"
                     MatchKind.EMPTY, MatchKind.HIDDEN_ONLY -> "โฟลเดอร์ว่าง" to "${l.size} โฟลเดอร์"
                 }
                 Row(
@@ -378,6 +381,9 @@ private fun KindSheet(tab: Category, groups: List<DuplicateGroup>, onDismiss: ()
                     Text("${count(l)} $unit", color = p.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
+            // picks made before stay, also those of a kind that is not ticked here
+            val before = groups.filter { it.kind !in ticked }.sumOf { g -> g.items.count { it.image.id in selected } }
+            if (before > 0) NoteBox("ที่เลือกไว้ก่อนหน้านี้อีก $before ${unit}ยังเลือกอยู่", Modifier.fillMaxWidth())
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlineButton("ยกเลิก", onClick = onDismiss, modifier = Modifier.weight(0.6f))
@@ -548,7 +554,7 @@ private fun FileGroupCard(g: DuplicateGroup, selected: Set<Long>, onToggle: (Lon
         Text(groupTitle(g), color = p.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         if (g.kind == MatchKind.NEAR) {
             Spacer(Modifier.height(6.dp))
-            NoteBox("แก้ไขต่างกันเล็กน้อย · เปิดดูก่อนลบ", Modifier.fillMaxWidth())
+            NoteBox("คล้ายกันมาก แต่อาจเป็นคนละฉบับ · เปิดดูก่อนลบ", Modifier.fillMaxWidth())
         }
         if (g.kind == MatchKind.CONTENT) {
             Spacer(Modifier.height(6.dp))
