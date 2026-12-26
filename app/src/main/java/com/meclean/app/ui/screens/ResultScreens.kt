@@ -382,7 +382,10 @@ private fun KindSheet(tab: Category, groups: List<DuplicateGroup>, selected: Set
                 }
             }
             // picks made before stay, also those of a kind that is not ticked here
-            val before = groups.filter { it.kind !in ticked }.sumOf { g -> g.items.count { it.image.id in selected } }
+            val before = groups.filter { it.kind !in ticked }.sumOf { g ->
+                val n = g.items.count { it.image.id in selected }
+                if (!g.kind.singleItems && n == g.items.size) n - 1 else n
+            }
             if (before > 0) NoteBox("ที่เลือกไว้ก่อนหน้านี้อีก $before ${unit}ยังเลือกอยู่", Modifier.fillMaxWidth())
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

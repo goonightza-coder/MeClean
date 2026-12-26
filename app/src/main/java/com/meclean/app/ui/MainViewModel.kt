@@ -298,10 +298,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshStorage()
     }
 
-    /** After a move the button offers "select all" again. */
+    /** Moved or gone. The button offers "select all" again once nothing of that list is picked any more. */
     private fun dropPicks(ids: Set<Long>) {
-        _selected.value = _selected.value - ids
-        _bulk.value = null
+        val left = _selected.value - ids
+        _selected.value = left
+        val b = _bulk.value ?: return
+        if (visibleGroups(result.value, b.first, b.second).none { g -> g.items.any { it.image.id in left } }) _bulk.value = null
     }
 
     private fun send(e: UiEvent) {
