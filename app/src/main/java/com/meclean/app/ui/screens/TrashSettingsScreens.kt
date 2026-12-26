@@ -336,7 +336,7 @@ fun SettingsScreen(vm: MainViewModel, people: PeopleViewModel, onTab: (String) -
             PeopleSection(people)
             MemorySection(vm)
             Text(
-                "MeClean 1.9 · ทำงานในเครื่อง ไม่อัปโหลดรูป",
+                "MeClean 1.10 · ทำงานในเครื่อง ไม่อัปโหลดรูป",
                 color = p.muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 4.dp),
             )
         }
@@ -439,7 +439,7 @@ private fun DocumentsSection(vm: MainViewModel, s: com.meclean.app.data.UiSettin
         Spacer(Modifier.height(6.dp))
         ToggleRow(
             label = "ตรวจเวอร์ชันใกล้เคียง",
-            sub = "ช้าลงเล็กน้อย · ไม่เลือกอัตโนมัติ",
+            sub = "ช้าลงเล็กน้อย · ไม่ติ๊กไว้ให้ตอนเลือกทั้งหมด",
             checked = s.nearVersions,
             onChange = { on -> vm.updateSettings { st -> st.copy(nearVersions = on) } },
         )

@@ -35,7 +35,7 @@ import com.meclean.app.model.MatchKind
 import com.meclean.app.model.MediaImage
 import com.meclean.app.model.ScanResult
 import com.meclean.app.model.ScanSettings
-import com.meclean.app.model.autoSelectable
+import com.meclean.app.model.bulkSelectable
 import com.meclean.app.model.singleItems
 import com.meclean.app.scan.MediaStoreReader
 import com.meclean.app.trash.FolderCleaner
@@ -208,6 +208,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Category tab on the results screen. */
     private val _tab = MutableStateFlow(Category.IMAGE)
     val tab: StateFlow<Category> = _tab.asStateFlow()
+
+    /** The tab + filter "select all" was last used on: there the button takes the picks back. */
+    private val _bulk = MutableStateFlow<Pair<Category, GroupFilter>?>(null)
+    val bulk: StateFlow<Pair<Category, GroupFilter>?> = _bulk.asStateFlow()
 
     private val _filter = MutableStateFlow(GroupFilter.ALL)
     val filter: StateFlow<GroupFilter> = _filter.asStateFlow()
@@ -393,35 +397,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setFilter(f: GroupFilter) { _filter.value = f }
 
     fun toggleSelect(imageId: Long) {
+        if (_selected.value.isEmpty()) _bulk.value = null // everything picked before is gone
         _selected.value = _selected.value.toMutableSet().also { if (!it.add(imageId)) it.remove(imageId) }
     }
 
     fun clearSelection() { _selected.value = emptySet() }
 
     /**
-     * One-tap auto select for the groups on screen (current tab + filter): in every duplicate
-     * group pick every item except the one the engine recommends keeping. Really empty folders
-     * are picked entirely. Lone blurry photos, near versions and folders holding hidden files are
-     * never auto-picked. Each duplicate group always keeps one item when moved.
+     * "Select all" for the groups on screen (current tab + filter) of the given [kinds]: every item
+     * except the one the engine recommends keeping. Lone blurry photos and empty folders are picked
+     * entirely. Each duplicate group always keeps one item when moved, see [pickedItems].
      */
-    fun autoSelect() {
-        val groups = visibleGroups(result.value, _tab.value, _filter.value)
+    fun selectAll(kinds: Set<MatchKind>) {
         val ids = _selected.value.toHashSet()
-        for (g in groups) {
-            if (!g.kind.autoSelectable) continue
-            if (g.kind == MatchKind.EMPTY) {
-                g.items.forEach { ids.add(it.image.id) }
-                continue
-            }
+        for (g in visibleGroups(result.value, _tab.value, _filter.value)) {
+            if (g.kind !in kinds || !g.kind.bulkSelectable) continue
             for (it in g.items) {
-                if (it.recommendedKeep) ids.remove(it.image.id) else ids.add(it.image.id)
+                if (it.recommendedKeep && !g.kind.singleItems) ids.remove(it.image.id) else ids.add(it.image.id)
             }
         }
         _selected.value = ids
-        val looksAlike = setOf(MatchKind.SIMILAR, MatchKind.AI_SIMILAR, MatchKind.CONTENT, MatchKind.NEAR)
-        if (groups.isNotEmpty() && groups.all { it.kind in looksAlike }) {
-            message("กลุ่มที่แสดงอยู่แค่คล้ายกัน ไม่ได้ตรงกันทุกไบต์ ต้องเลือกเองทีละกลุ่ม")
-        }
+        _bulk.value = _tab.value to _filter.value
+    }
+
+    /** Takes back every pick among the groups on screen; picks behind other filters stay. */
+    fun unselectShown() {
+        val ids = HashSet<Long>()
+        for (g in visibleGroups(result.value, _tab.value, _filter.value)) for (it in g.items) ids.add(it.image.id)
+        _selected.value = _selected.value - ids
+        _bulk.value = null
     }
 
     /** Select the engine's suggestion for one group (used by the review screen button). */

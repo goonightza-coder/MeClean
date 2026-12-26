@@ -55,19 +55,22 @@ fun syntheticId(path: String): Long {
  * AI_SIMILAR  embedding match (images)
  * BLURRY      lone blurry / dark image
  * CONTENT     FILE: different bytes, same content (same text / same rendered pages)
- * NEAR        FILE: near version (never auto-selected)
- * EMPTY       FOLDER: really empty (auto-selectable)
- * HIDDEN_ONLY FOLDER: looks empty but holds hidden files (never auto-selected)
+ * NEAR        FILE: near version (not ticked beforehand)
+ * EMPTY       FOLDER: really empty
+ * HIDDEN_ONLY FOLDER: looks empty but holds hidden files (only picked one by one)
  */
 enum class MatchKind { EXACT, SIMILAR, AI_SIMILAR, BLURRY, CONTENT, NEAR, EMPTY, HIDDEN_ONLY }
 
+/** Folders holding hidden files are deleted for good with them: never picked by "select all". */
+val MatchKind.bulkSelectable: Boolean
+    get() = this != MatchKind.HIDDEN_ONLY
+
 /**
- * Kinds the "auto select" button may pick: byte-identical files and really empty folders only.
- * Everything that merely looks alike (two bank slips from one template, burst shots, document
- * versions) must be picked by the user.
+ * Ticked beforehand when "select all" asks what to take. Not ticked: blurry photos (there is no
+ * better copy that stays) and near versions of a document (their contents differ).
  */
-val MatchKind.autoSelectable: Boolean
-    get() = this == MatchKind.EXACT || this == MatchKind.EMPTY
+val MatchKind.bulkByDefault: Boolean
+    get() = bulkSelectable && this != MatchKind.BLURRY && this != MatchKind.NEAR
 
 /** Kinds where every item may be removed (no "keep one" rule): lone blurry images and folders. */
 val MatchKind.singleItems: Boolean

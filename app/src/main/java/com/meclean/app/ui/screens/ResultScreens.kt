@@ -1,6 +1,8 @@
 package com.meclean.app.ui.screens
 
-import com.meclean.app.model.autoSelectable
+import com.meclean.app.model.bulkByDefault
+import com.meclean.app.model.bulkSelectable
+import com.meclean.app.model.singleItems
 import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -25,6 +27,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -34,9 +37,13 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -155,6 +162,8 @@ fun GroupsScreen(
     val selected by vm.selected.collectAsStateWithLifecycle()
     val selectedInTab by vm.selectedInTab.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
+    val bulk by vm.bulk.collectAsStateWithLifecycle()
+    var askKinds by remember { mutableStateOf(false) }
     var confirmFolders by remember { mutableStateOf(false) }
     var folderCount by remember { mutableIntStateOf(0) }
 
@@ -219,7 +228,7 @@ fun GroupsScreen(
                             val hidden = shown.filter { it.kind == MatchKind.HIDDEN_ONLY }.flatMap { it.items }
                             if (empty.isNotEmpty()) {
                                 item(key = "h_empty") {
-                                    SectionHeader("ว่างจริง ${empty.size} โฟลเดอร์", "ไม่มีไฟล์ซ่อน · เลือกอัตโนมัติได้")
+                                    SectionHeader("ว่างจริง ${empty.size} โฟลเดอร์", "ไม่มีไฟล์ซ่อน · เลือกทั้งหมดได้")
                                 }
                                 items(empty, key = { "f${it.image.id}" }) { gi ->
                                     FolderRow(gi, selected, onToggle = vm::toggleSelect)
@@ -229,7 +238,7 @@ fun GroupsScreen(
                                 item(key = "h_hidden") {
                                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         SectionHeader("ดูว่างแต่มีไฟล์ซ่อน ${hidden.size} โฟลเดอร์", null)
-                                        NoteBox("ไม่เลือกอัตโนมัติ ลบแล้วไฟล์ซ่อนหายด้วย")
+                                        NoteBox("ต้องเลือกเอง ลบแล้วไฟล์ซ่อนหายด้วย")
                                     }
                                 }
                                 items(hidden, key = { "f${it.image.id}" }) { gi ->
@@ -251,16 +260,36 @@ fun GroupsScreen(
                 Spacer(Modifier.height(8.dp))
                 NoteBox("เลือกไว้อีก $hiddenPicks รายการในตัวกรองอื่น จะไม่ถูกย้ายในครั้งนี้", Modifier.fillMaxWidth())
             }
-            if (tab != Category.FOLDER && shown.any { !it.kind.autoSelectable }) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "\"เลือกอัตโนมัติ\" เลือกเฉพาะไฟล์ที่ตรงกันทุกไบต์ ที่แค่คล้ายกันต้องเลือกเอง",
-                    color = p.muted, fontSize = 12.sp, lineHeight = 17.sp,
-                )
+            val kinds = shown.mapTo(LinkedHashSet()) { it.kind }.filterTo(LinkedHashSet()) { it.bulkSelectable }
+            // "select all" was used on this very list: the button takes it back
+            val undo = selectedInTab > 0 && bulk == (tab to filter)
+            if (undo && tab != Category.FOLDER) {
+                val alike = kinds.any { it != MatchKind.EXACT && it != MatchKind.BLURRY }
+                val note = when {
+                    filter == GroupFilter.BLURRY -> "ภาพเบลอ/มืดไม่มีใบสำรอง แตะรูปเพื่อเก็บไว้ได้ กู้คืนจากถังขยะได้ประมาณ 30 วัน"
+                    !alike -> null
+                    tab == Category.FILE -> "ไฟล์ที่แค่คล้ายกันอาจมีเนื้อหาต่างกัน แตะ \"ลบ\" เพื่อเก็บไว้ได้ กู้คืนจากถังขยะได้ประมาณ 30 วัน"
+                    else -> "${unitOf(tab)}ที่แค่คล้ายกันอาจเป็นคนละจังหวะ แตะ${unitOf(tab)}เพื่อเก็บไว้ได้ กู้คืนจากถังขยะได้ประมาณ 30 วัน"
+                }
+                if (note != null) {
+                    Spacer(Modifier.height(8.dp))
+                    NoteBox(note, Modifier.fillMaxWidth())
+                }
             }
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlineButton("เลือกอัตโนมัติ", onClick = vm::autoSelect, modifier = Modifier.weight(1f), enabled = shown.isNotEmpty() && !busy)
+                OutlineButton(
+                    if (undo) "ยกเลิกที่เลือก" else "เลือกทั้งหมด",
+                    onClick = {
+                        when {
+                            undo -> vm.unselectShown()
+                            // the filter already says what is meant
+                            kinds.size == 1 || filter == GroupFilter.SIMILAR -> vm.selectAll(kinds)
+                            else -> askKinds = true
+                        }
+                    },
+                    modifier = Modifier.weight(1f), enabled = kinds.isNotEmpty() && !busy,
+                )
                 if (tab == Category.FOLDER) {
                     PrimaryButton(
                         "ลบโฟลเดอร์ ($selectedInTab)",
@@ -282,6 +311,12 @@ fun GroupsScreen(
             }
             Spacer(Modifier.height(4.dp))
         }
+        if (askKinds) {
+            KindSheet(tab, shown, onDismiss = { askKinds = false }) { kinds ->
+                askKinds = false
+                vm.selectAll(kinds)
+            }
+        }
         if (confirmFolders) {
             AlertDialog(
                 onDismissRequest = { confirmFolders = false },
@@ -296,6 +331,77 @@ fun GroupsScreen(
                 dismissButton = { TextButton(onClick = { confirmFolders = false }) { Text("ยกเลิก") } },
             )
         }
+    }
+}
+
+/** "เลือกอะไรบ้าง?": which kinds of groups "select all" takes. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun KindSheet(tab: Category, groups: List<DuplicateGroup>, onDismiss: () -> Unit, onPick: (Set<MatchKind>) -> Unit) {
+    val p = LocalPalette.current
+    val unit = unitOf(tab)
+    val byKind = remember(groups) { groups.filter { it.kind.bulkSelectable }.groupBy { it.kind }.toSortedMap() }
+    var ticked by remember { mutableStateOf(byKind.keys.filter { it.bulkByDefault }.toSet()) }
+    fun count(l: List<DuplicateGroup>) = l.sumOf { if (it.kind.singleItems) it.items.size else it.items.size - 1 }
+    val chosen = byKind.filterKeys { it in ticked }.values.flatten()
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
+            Text("เลือกอะไรบ้าง?", color = p.text, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            Text("กลุ่มที่ซ้ำหรือคล้ายกันเก็บไว้ 1 ${unit}เสมอ", color = p.muted, fontSize = 13.sp)
+            Spacer(Modifier.height(6.dp))
+            for ((kind, l) in byKind) {
+                val on = kind in ticked
+                val (name, hint) = when (kind) {
+                    MatchKind.EXACT -> "ตรงกันทุกไบต์" to "${l.size} กลุ่ม"
+                    MatchKind.SIMILAR -> "คล้ายกัน" to "${l.size} กลุ่ม · อาจเป็นคนละจังหวะ"
+                    MatchKind.AI_SIMILAR -> "คล้ายกัน (AI)" to "${l.size} กลุ่ม · อาจเป็นคนละจังหวะ"
+                    MatchKind.BLURRY -> "ภาพเบลอ/มืด" to "ไม่มีใบสำรอง จะถูกเลือกทุกรูป"
+                    MatchKind.CONTENT -> "เนื้อหาเหมือนกัน" to "${l.size} กลุ่ม · รูปในไฟล์อาจต่างกัน"
+                    MatchKind.NEAR -> "เวอร์ชันใกล้เคียง" to "${l.size} กลุ่ม · เนื้อหาต่างกันเล็กน้อย"
+                    MatchKind.EMPTY, MatchKind.HIDDEN_ONLY -> "โฟลเดอร์ว่าง" to "${l.size} โฟลเดอร์"
+                }
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                        .toggleable(value = on, role = Role.Checkbox) { ticked = if (on) ticked - kind else ticked + kind }
+                        .padding(vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CheckMark(on)
+                    Column(Modifier.weight(1f)) {
+                        Text(name, color = p.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text(hint, color = p.muted, fontSize = 12.sp)
+                    }
+                    Text("${count(l)} $unit", color = p.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlineButton("ยกเลิก", onClick = onDismiss, modifier = Modifier.weight(0.6f))
+                PrimaryButton(
+                    if (chosen.isEmpty()) "ยังไม่ได้เลือก" else "เลือก ${count(chosen)} $unit · ${formatBytes(chosen.sumOf { it.savableBytes })}",
+                    onClick = { onPick(ticked) }, modifier = Modifier.weight(1f), enabled = chosen.isNotEmpty(),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CheckMark(on: Boolean) {
+    val p = LocalPalette.current
+    Box(
+        Modifier
+            .size(24.dp)
+            .clip(RoundedCornerShape(7.dp))
+            .background(if (on) p.accent else Color.Transparent)
+            .border(BorderStroke(1.5.dp, if (on) p.accent else p.muted), RoundedCornerShape(7.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (on) Icon(Icons.Rounded.Check, contentDescription = null, tint = if (p.dark) Color(0xFF052E1C) else Color.White, modifier = Modifier.size(16.dp))
     }
 }
 
@@ -442,11 +548,11 @@ private fun FileGroupCard(g: DuplicateGroup, selected: Set<Long>, onToggle: (Lon
         Text(groupTitle(g), color = p.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         if (g.kind == MatchKind.NEAR) {
             Spacer(Modifier.height(6.dp))
-            NoteBox("แก้ไขต่างกันเล็กน้อย · ไม่เลือกอัตโนมัติ ต้องเลือกเอง", Modifier.fillMaxWidth())
+            NoteBox("แก้ไขต่างกันเล็กน้อย · เปิดดูก่อนลบ", Modifier.fillMaxWidth())
         }
         if (g.kind == MatchKind.CONTENT) {
             Spacer(Modifier.height(6.dp))
-            NoteBox("เทียบเฉพาะข้อความ รูปในไฟล์อาจต่างกัน · ไม่เลือกอัตโนมัติ ต้องเลือกเอง", Modifier.fillMaxWidth())
+            NoteBox("เทียบเฉพาะข้อความ รูปในไฟล์อาจต่างกัน · เปิดดูก่อนลบ", Modifier.fillMaxWidth())
         }
         val rows = if (expanded) g.items else g.items.take(3)
         for (item in rows) {
