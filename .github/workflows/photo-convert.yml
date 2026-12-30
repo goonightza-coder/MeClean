@@ -4,7 +4,7 @@ on:
     branches: [photo-model]
     paths: ["tools/photo/convert.py", ".github/workflows/photo-convert.yml"]
 permissions:
-  contents: read
+  contents: write
 jobs:
   convert:
     runs-on: ubuntu-latest
@@ -28,6 +28,7 @@ jobs:
       - name: Same TFLite version as the app
         run: |
           python -m venv /tmp/v16 && /tmp/v16/bin/pip install -q tensorflow-cpu==2.16.1 2>&1 | tail -1
+          set -o pipefail
           /tmp/v16/bin/python - <<'P' 2>&1 | grep -v "^20\|E0000"
           import tensorflow as tf, numpy as np, glob
           for f in sorted(glob.glob("/tmp/out/*dyn.tflite")):
@@ -35,5 +36,10 @@ jobs:
               i.set_tensor(d["index"], np.random.default_rng(1).random(d["shape"], np.float32)); i.invoke(); y = i.get_tensor(i.get_output_details()[0]["index"])
               print("TF", tf.__version__, f, "ok", y.shape, float((y * y).sum()))
           P
+      - name: Into the app
+        run: |
+          cp /tmp/out/sscd_disc_mixup_224_dyn.tflite app/src/main/assets/photo_copy.tflite
+          git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/src/main/assets/photo_copy.tflite; git diff --cached --quiet || { git commit -qm "ข้อ 3: โมเดลหารูปแต่ง (SSCD) ที่แปลงแล้ว"; git pull -q --rebase; git push -q; }
       - uses: actions/upload-artifact@v4
         with: {name: "tflite-${{ matrix.model }}-${{ matrix.size }}", path: /tmp/out, retention-days: 7}

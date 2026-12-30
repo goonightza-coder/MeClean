@@ -98,7 +98,7 @@ fun visibleGroups(r: ScanResult?, tab: Category, filter: GroupFilter): List<Dupl
             GroupFilter.SCREENSHOTS -> g.items.any { it.image.source() == Source.SCREENSHOT }
             GroupFilter.CHAT -> g.items.any { it.image.source() == Source.CHAT }
             GroupFilter.EXACT -> g.kind == MatchKind.EXACT
-            GroupFilter.SIMILAR -> g.kind == MatchKind.SIMILAR || g.kind == MatchKind.AI_SIMILAR
+            GroupFilter.SIMILAR -> g.kind == MatchKind.SIMILAR || g.kind == MatchKind.AI_SIMILAR || g.kind == MatchKind.EDITED
             GroupFilter.BLURRY -> g.kind == MatchKind.BLURRY
             GroupFilter.CONTENT -> g.kind == MatchKind.CONTENT
             GroupFilter.NEAR -> g.kind == MatchKind.NEAR

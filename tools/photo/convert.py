@@ -35,6 +35,7 @@ r = subprocess.run(["onnx2tf", "-i", src, "-o", "tf", "-osd", "-v", "error"], ca
 import tensorflow as tf
 def conv(kind):
     c = tf.lite.TFLiteConverter.from_saved_model("tf"); c.optimizations = [tf.lite.Optimize.DEFAULT]
+    c._experimental_disable_per_channel_quantization_for_dense_layers = True  # the app's TFLite 2.16.1 does not know that
     if kind == "f16": c.target_spec.supported_types = [tf.float16]
     if kind == "int8":
         def rep():
@@ -43,7 +44,7 @@ def conv(kind):
     return c.convert()
 with torch.inference_mode(): ref = [w(torch.from_numpy(load(i).transpose(2, 0, 1)[None])).numpy()[0] for i in pick[300:340]]
 import time
-for kind in ("f16", "dyn", "int8"):
+for kind in ("f16", "dyn"):
     try: b = conv(kind)
     except Exception as e: print(kind, "FAILED", str(e)[:500]); continue
     p = f"{out}/{model}_{size}_{kind}.tflite"; open(p, "wb").write(b)

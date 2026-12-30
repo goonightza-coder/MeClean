@@ -67,3 +67,16 @@ jobs:
           pip install -q numpy pillow; mkdir -p /tmp/w; S=app/src/main/java/com/meclean/app/scan
           kotlinc $S/CopyMatch.kt $S/PerceptualHash.kt $S/Sharpness.kt $S/Ssim.kt tools/photo/stubs/*.kt tools/photo/MeasureCopy.kt -include-runtime -d /tmp/w/m.jar 2>&1 | grep -v warning || true
           python tools/photo/report.py /tmp/set /tmp/emb /tmp/w
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: "17"}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: "8.14.3"}
+      - run: |
+          yes | "$ANDROID_HOME"/cmdline-tools/latest/bin/sdkmanager "platforms;android-35" "build-tools;35.0.0" > /dev/null || true
+          bash scripts/fetch-model.sh > /dev/null || true
+          gradle assembleRelease --no-daemon -q 2>&1 | grep -E "^e:|^w:.*(DuplicateEngine|CopyMatch|HashCache|PerceptualHash)|FAILED|rror" || true; ls -la app/build/outputs/apk/release
