@@ -43,7 +43,7 @@ jobs:
         with: {path: /tmp/set, key: "photos-${{ hashFiles('tools/photo/build.py', 'tools/photo/edits.py') }}", fail-on-cache-miss: true}
       - if: steps.emb.outputs.cache-hit != 'true'
         run: |
-          pip install -q torch torchvision --index-url https://download.pytorch.org/whl/cpu; pip install -q pillow timm requests ai-edge-litert git+https://github.com/lyakaap/ISC21-Descriptor-Track-1st 2>&1 | tail -2
+          pip install -q torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cpu; pip install -q pillow timm==1.0.12 "numpy<2" requests ai-edge-litert git+https://github.com/lyakaap/ISC21-Descriptor-Track-1st 2>&1 | tail -2
           bash scripts/fetch-model.sh > /dev/null; mkdir -p /tmp/emb; M=${{ matrix.model }}; [ $M = mnv3 ] && M=app/src/main/assets/mobilenet_v3_small.tflite
           python tools/photo/embed.py /tmp/set $M ${{ matrix.size }} /tmp/emb/${{ matrix.model }}_${{ matrix.size }}.npy
       - uses: actions/upload-artifact@v4

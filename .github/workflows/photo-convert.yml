@@ -23,7 +23,7 @@ jobs:
         with: {path: /tmp/set, key: "photos-${{ hashFiles('tools/photo/build.py', 'tools/photo/edits.py') }}", fail-on-cache-miss: true}
       - run: |
           pip install -q -r tools/face/requirements.txt 2>&1 | tail -2
-          pip install -q torch torchvision --index-url https://download.pytorch.org/whl/cpu; pip install -q pillow timm requests onnxsim "git+https://github.com/lyakaap/ISC21-Descriptor-Track-1st" 2>&1 | tail -2
+          pip install -q torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cpu; pip install -q pillow timm==1.0.12 "numpy<2" requests onnxsim "git+https://github.com/lyakaap/ISC21-Descriptor-Track-1st" 2>&1 | tail -2
           python tools/photo/convert.py ${{ matrix.model }} ${{ matrix.size }} /tmp/set /tmp/out 2>&1 | grep -v "^20..-\|^E0000\|^W0000\|^I0000"
           sha256sum /tmp/out/*
       - uses: actions/upload-artifact@v4
