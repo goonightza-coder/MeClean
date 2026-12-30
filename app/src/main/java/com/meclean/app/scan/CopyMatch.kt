@@ -65,11 +65,13 @@ object CopyMatch {
      * [inliers] pairs of corners agree on one placement, out of [pairs]. [overlap] = part of the
      * smaller picture that lies on the other one; [cover] = the same for the bigger one.
      * [agree] = part of the blocks with any detail that look the same, [blocks] = their number.
-     * [scale] = size of a in b, [turn] = degrees.
+     * [scale] = size of a in b, [turn] = degrees. [wobble] = how far small details are from where one
+     * flat picture would have them, in pixels of the coarser picture (middle value of [spots] details):
+     * an edited copy stays below about a third of a pixel, a second shot does not.
      */
     class Match(
         val inliers: Int, val pairs: Int, val overlap: Float, val cover: Float, val agree: Float, val middle: Float, val blocks: Int,
-        val scale: Float, val turn: Float, val mirrored: Boolean, val off: Float,
+        val scale: Float, val turn: Float, val mirrored: Boolean, val wobble: Float, val spots: Int,
     )
 
     // ---------------------------------------------------------------- describe
@@ -324,16 +326,12 @@ object CopyMatch {
         val det = keep[0] * keep[4] - keep[1] * keep[3]
         if (det < 0.01f || det > 100f) return null
         val scale = sqrt(det)
-        // several corners of a that landed on one spot of b count once
+        val on = (0 until n).filter { fits(keep, ax[it], ay[it], bx[it], by[it], tol[it]) }
+        // several corners at one spot count once
         val spots = HashSet<Long>()
-        var off = 0f
-        var c = 0
-        for (p in 0 until n) if (fits(keep, ax[p], ay[p], bx[p], by[p], tol[p])) {
-            spots.add((ax[p] / 6).toLong() * 1000 + (ay[p] / 6).toLong())
-            off += hypot(keep[0] * ax[p] + keep[1] * ay[p] + keep[2] - bx[p], keep[3] * ax[p] + keep[4] * ay[p] + keep[5] - by[p])
-            c++
-        }
-        return compare(a, b, keep, scale, spots.size, n, mirrored, off / max(1, c))
+        for (p in on) spots.add((ax[p] / 6).toLong() * 1000 + (ay[p] / 6).toLong())
+        val fine = wobble(a, b, keep, scale, on.map { pairs[it] })
+        return compare(a, b, keep, scale, spots.size, n, mirrored, fine)
     }
 
     private const val ROUNDS = 1500
@@ -398,10 +396,133 @@ object CopyMatch {
         return floatArrayOf(a.toFloat(), b.toFloat(), (nx - a * mx - b * my).toFloat(), c.toFloat(), d.toFloat(), (ny - c * mx - d * my).toFloat())
     }
 
+    // ---------------------------------------------------------------- wobble
+
+    /**
+     * Finds the exact place of up to [DETAILS] corners of [a] in [b] (to a fraction of a pixel) and how
+     * far they are from one common placement. Moves [t] to that better placement.
+     */
+    private fun wobble(a: Points, b: Points, t: FloatArray, scale: Float, corners: List<Int>): Pair<Float, Int> {
+        // steps of one pixel of the coarser picture
+        val step = max(1f, 1f / scale)
+        val la = (ln(step) / ln(2f)).roundToInt().coerceIn(0, 4)
+        val lb = (ln(step * scale) / ln(2f)).roundToInt().coerceIn(0, 4)
+        val ga = shrunk(a, la)
+        val gb = shrunk(b, lb)
+        val fa = ga.w.toFloat() / a.w
+        val fb = gb.w.toFloat() / b.w
+        val sx = ArrayList<Float>()
+        val sy = ArrayList<Float>()
+        val dx = ArrayList<Float>()
+        val dy = ArrayList<Float>()
+        val seen = HashSet<Int>()
+        val pa = FloatArray(SPOT * SPOT)
+        val pb = FloatArray((SPOT + 2 * FIND) * (SPOT + 2 * FIND))
+        val fit = Array(2 * FIND + 1) { FloatArray(2 * FIND + 1) }
+        // spread: corners are ordered by quality of the pair, one per small area
+        val cell = max(a.w, a.h) / 14f
+        for (i in corners) {
+            if (sx.size >= DETAILS) break
+            val x = a.x[i]
+            val y = a.y[i]
+            if (!seen.add((x / cell).toInt() * 100 + (y / cell).toInt())) continue
+            val half = SPOT / 2
+            var ok = true
+            for (v in 0 until SPOT + 2 * FIND) for (u in 0 until SPOT + 2 * FIND) {
+                val px = x + (u - half - FIND) * step
+                val py = y + (v - half - FIND) * step
+                val qx = t[0] * px + t[1] * py + t[2]
+                val qy = t[3] * px + t[4] * py + t[5]
+                if (qx < 0f || qy < 0f || qx > b.w - 1f || qy > b.h - 1f || px < 0f || py < 0f || px > a.w - 1f || py > a.h - 1f) {
+                    ok = false
+                    break
+                }
+                pb[v * (SPOT + 2 * FIND) + u] = sample(gb, (qx + 0.5f) * fb - 0.5f, (qy + 0.5f) * fb - 0.5f)
+                if (u in FIND until FIND + SPOT && v in FIND until FIND + SPOT) pa[(v - FIND) * SPOT + u - FIND] = sample(ga, (px + 0.5f) * fa - 0.5f, (py + 0.5f) * fa - 0.5f)
+            }
+            if (!ok) continue
+            var top = 0f
+            var tu = 0
+            var tv = 0
+            for (v in 0..2 * FIND) for (u in 0..2 * FIND) {
+                val c = alike(pa, pb, u, v)
+                fit[v][u] = c
+                if (c > top) {
+                    top = c
+                    tu = u
+                    tv = v
+                }
+            }
+            if (top < 0.8f || tu == 0 || tv == 0 || tu == 2 * FIND || tv == 2 * FIND) continue
+            sx.add(x)
+            sy.add(y)
+            // the top of a parabola through the best place and its neighbours
+            dx.add((tu - FIND + peak(fit[tv][tu - 1], top, fit[tv][tu + 1])) * step)
+            dy.add((tv - FIND + peak(fit[tv - 1][tu], top, fit[tv + 1][tu])) * step)
+        }
+        val n = sx.size
+        if (n < 6) return 9f to n
+        val x0 = FloatArray(n) { sx[it] }
+        val y0 = FloatArray(n) { sy[it] }
+        val x1 = FloatArray(n) { sx[it] + dx[it] }
+        val y1 = FloatArray(n) { sy[it] + dy[it] }
+        var on = (0 until n).toList()
+        var away = FloatArray(n)
+        for (round in 0 until 3) {
+            val f = fit(on, x0, y0, x1, y1, on.size >= 10) ?: return 9f to n
+            away = FloatArray(n) { hypot(f[0] * x0[it] + f[1] * y0[it] + f[2] - x1[it], f[3] * x0[it] + f[4] * y0[it] + f[5] - y1[it]) / step }
+            val order = away.sortedArray()
+            val limit = max(0.3f, order[n * 3 / 4])
+            on = (0 until n).filter { away[it] <= limit }
+            if (round == 2) {
+                val o = t.copyOf()
+                // t after f
+                t[0] = o[0] * f[0] + o[1] * f[3]; t[1] = o[0] * f[1] + o[1] * f[4]; t[2] = o[0] * f[2] + o[1] * f[5] + o[2]
+                t[3] = o[3] * f[0] + o[4] * f[3]; t[4] = o[3] * f[1] + o[4] * f[4]; t[5] = o[3] * f[2] + o[4] * f[5] + o[5]
+            }
+        }
+        away.sort()
+        return away[n * 2 / 3] to n
+    }
+
+    private const val DETAILS = 90
+    private const val SPOT = 13
+    private const val FIND = 3
+
+    private fun peak(l: Float, m: Float, r: Float): Float {
+        val d = l - 2 * m + r
+        return if (d >= -1e-6f) 0f else ((l - r) / (2 * d)).coerceIn(-0.5f, 0.5f)
+    }
+
+    /** Correlation of the spot with the part of [pb] at ([u], [v]); 1 = the same but for brightness and contrast. */
+    private fun alike(pa: FloatArray, pb: FloatArray, u: Int, v: Int): Float {
+        val w = SPOT + 2 * FIND
+        var ma = 0f
+        var mb = 0f
+        var aa = 0f
+        var bb = 0f
+        var ab = 0f
+        for (y in 0 until SPOT) for (x in 0 until SPOT) {
+            val p = pa[y * SPOT + x]
+            val q = pb[(y + v) * w + x + u]
+            ma += p
+            mb += q
+            aa += p * p
+            bb += q * q
+            ab += p * q
+        }
+        val n = SPOT * SPOT
+        ma /= n
+        mb /= n
+        val va = aa / n - ma * ma
+        val vb = bb / n - mb * mb
+        return if (va < 1f || vb < 1f) 0f else (ab / n - ma * mb) / sqrt(va * vb)
+    }
+
     // ---------------------------------------------------------------- compare
 
     /** Lays [a] over [b] with [t] and compares block by block, at the sharpness of the less sharp one. */
-    private fun compare(a: Points, b: Points, t: FloatArray, scale: Float, inliers: Int, pairs: Int, mirrored: Boolean, off: Float): Match {
+    private fun compare(a: Points, b: Points, t: FloatArray, scale: Float, inliers: Int, pairs: Int, mirrored: Boolean, fine: Pair<Float, Int>): Match {
         val w = a.w
         val h = a.h
         // one step in pixels of a: at least about two pixels of the coarser picture, at most 28 blocks along a side
@@ -471,7 +592,7 @@ object CopyMatch {
         val common = areaA * inside / max(1, total)
         return Match(
             inliers, pairs, common / min(areaA, areaB), common / max(areaA, areaB), if (all.isEmpty()) 0f else good.toFloat() / all.size,
-            if (all.isEmpty()) 0f else all[all.size / 2], all.size, scale, Math.toDegrees(atan2(t[3], t[0]).toDouble()).toFloat(), mirrored, off,
+            if (all.isEmpty()) 0f else all[all.size / 2], all.size, scale, Math.toDegrees(atan2(t[3], t[0]).toDouble()).toFloat(), mirrored, fine.first, fine.second,
         )
     }
 

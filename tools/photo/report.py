@@ -15,14 +15,14 @@ for m, X in E.items():
     line = []
     for per in (0.1, 1, 3, 10):
         t = np.sort(s)[-int(per * len(lib))]; line.append(f"{per}/pic t={t:.2f} found {np.mean(c >= t) * 100:.1f}%")
-    print(f"{m:22s}", " | ".join(line))
+    print(f"{m:26s}", " | ".join(line))
     if "sscd_disc_mixup" in m or "isc" in m:
         np.fill_diagonal(S, -1); top = np.argsort(-S, 1)[:, :6]
         for a in range(len(lib)):
             for b in top[a]: cand.add((min(lib[a], lib[b]), max(lib[a], lib[b])))
 print("found per edit at 3 candidates per picture"); 
 T = {m: np.sort((E[m][lib] @ E[m][lib].T)[np.triu_indices(len(lib), 1)])[-3 * len(lib)] for m in E}
-print(" " * 12, *[f"{m[:16]:>17s}" for m in E])
+print(" " * 12, *[f"{m[-16:]:>17s}" for m in E])
 for e in names: print(f"{e:12s}", *[f"{np.mean(posc[m][ed[q] == e] >= T[m]) * 100:17.0f}" for m in E])
 # all pairs of the same scene are the hardest strangers
 for s_ in set(sc[lib]):
@@ -46,13 +46,13 @@ M = np.loadtxt(W + "/out.txt"); np.save(W + "/out.npy", M); P, N = M[:len(q)], M
 old = P[:, 13] > 0; oldn = N[:, 13] > 0; mn = [m for m in E if m.startswith("mnv3")][0]; cn = (E[mn][ca[:, 0]] * E[mn][ca[:, 1]]).sum(1)
 v110 = old | (posc[mn] >= .9); same = sc[ca[:, 0]] == sc[ca[:, 1]]
 print(f"1.10: found {v110.mean() * 100:.1f}% (hash {old.mean() * 100:.1f}%); not-copies joined {np.sum(oldn | (cn >= .9))} of {len(ca)}, by hash {oldn.sum()}")
-for inl in (10, 12, 15, 20, 30):
-    for ag in (.5, .6, .7, .8, .9):
-        f = lambda m: (m[:, 2] >= inl) & (m[:, 6] >= ag) & (m[:, 8] >= 10)
-        print(f"inliers>={inl} agree>={ag}: found {f(P).mean() * 100:.1f}%  wrong {f(N).sum()} ({(f(N) & ~same).sum()} of another scene)")
-f = lambda m: (m[:, 2] >= 15) & (m[:, 6] >= .7) & (m[:, 8] >= 10)
-print("edit         1.10  second look  inliers p10  agree p10/median")
-for e in names: k = ed[q] == e; print(f"{e:12s} {v110[k].mean() * 100:4.0f} {f(P)[k].mean() * 100:6.0f} {np.percentile(P[k, 2], 10):8.0f} {np.percentile(P[k, 6], 10):8.2f} {np.median(P[k, 6]):.2f}")
-print("wrong ones: names, set, scenes, inliers pairs overlap cover agree middle blocks scale turn mirrored off hash")
-k = np.where((N[:, 2] >= 12) & (N[:, 6] >= .5))[0]; k = k[np.argsort(-N[k, 6])]
+for wob in (.3, .35, .4, .5, 9.1):
+    for ag in (.4, .5, .6, .7):
+        f = lambda m: (m[:, 2] >= 12) & (m[:, 6] >= ag) & (m[:, 8] >= 10) & (m[:, 12] <= wob)
+        x = f(N); print(f"wobble<={wob} agree>={ag}: found {f(P).mean() * 100:.1f}%  wrong {x.sum()}:", {k: int((x & (st[ca[:, 0]] == k)).sum()) for k in set(st)}, "another scene", int((x & ~same).sum()))
+f = lambda m: (m[:, 2] >= 12) & (m[:, 6] >= .5) & (m[:, 8] >= 10) & (m[:, 12] <= .4)
+print("edit         1.10  second look  inliers p10  agree p10/median  wobble median/p95")
+for e in names: k = ed[q] == e; print(f"{e:12s} {v110[k].mean() * 100:4.0f} {f(P)[k].mean() * 100:6.0f} {np.percentile(P[k, 2], 10):8.0f} {np.percentile(P[k, 6], 10):8.2f} {np.median(P[k, 6]):.2f} {np.median(P[k, 12]):6.2f} {np.percentile(P[k, 12], 95):.2f}")
+print("wrong ones: names, set, scenes, inliers pairs overlap cover agree middle blocks scale turn mirrored wobble hash spots")
+k = np.where(f(N))[0]; k = k[np.argsort(-N[k, 6])]
 for i in k[:120]: a, b = ca[i]; print(R[a][0], R[b][0], st[a], sc[a], sc[b], np.round(N[i, 2:], 2).tolist(), " ".join(f"{m[:8]}={float(E[m][a] @ E[m][b]):.2f}" for m in E))

@@ -29,6 +29,9 @@ jobs:
           - {model: sscd_disc_mixup, size: 224}
           - {model: sscd_disc_large, size: 288}
           - {model: isc, size: 288}
+          - {model: sscd_disc_mixup, size: 288, trim: trim}
+          - {model: sscd_disc_mixup, size: 224, trim: trim}
+          - {model: sscd_disc_large, size: 288, trim: trim}
           - {model: mnv3, size: 224}
     steps:
       - uses: actions/checkout@v4
@@ -36,7 +39,7 @@ jobs:
         with: {python-version: "3.11"}
       - uses: actions/cache@v4
         id: emb
-        with: {path: /tmp/emb, key: "emb-${{ matrix.model }}-${{ matrix.size }}-${{ hashFiles('tools/photo/build.py', 'tools/photo/edits.py', 'tools/photo/embed.py') }}"}
+        with: {path: /tmp/emb, key: "emb-${{ matrix.model }}-${{ matrix.size }}${{ matrix.trim }}-${{ hashFiles('tools/photo/build.py', 'tools/photo/edits.py', 'tools/photo/embed.py') }}"}
       - if: steps.emb.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with: {path: /tmp/set, key: "photos-${{ hashFiles('tools/photo/build.py', 'tools/photo/edits.py') }}", fail-on-cache-miss: true}
@@ -44,9 +47,9 @@ jobs:
         run: |
           pip install -q torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cpu; pip install -q pillow timm==1.0.12 "numpy<2" requests ai-edge-litert git+https://github.com/lyakaap/ISC21-Descriptor-Track-1st 2>&1 | tail -2
           bash scripts/fetch-model.sh > /dev/null; mkdir -p /tmp/emb; M=${{ matrix.model }}; [ $M = mnv3 ] && M=app/src/main/assets/mobilenet_v3_small.tflite
-          python tools/photo/embed.py /tmp/set $M ${{ matrix.size }} /tmp/emb/${{ matrix.model }}_${{ matrix.size }}.npy
+          python tools/photo/embed.py /tmp/set $M ${{ matrix.size }} /tmp/emb/${{ matrix.model }}_${{ matrix.size }}${{ matrix.trim }}.npy ${{ matrix.trim }}
       - uses: actions/upload-artifact@v4
-        with: {name: "emb-${{ matrix.model }}-${{ matrix.size }}", path: /tmp/emb, retention-days: 3}
+        with: {name: "emb-${{ matrix.model }}-${{ matrix.size }}${{ matrix.trim }}", path: /tmp/emb, retention-days: 3}
   report:
     needs: embed
     if: always()
