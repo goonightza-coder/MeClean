@@ -1,0 +1,46 @@
+name: Photo model conversion
+on:
+  push:
+    branches: [photo-model]
+    paths: ["tools/photo/convert.py", ".github/workflows/photo-convert.yml"]
+permissions:
+  contents: write
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {model: sscd_disc_mixup, size: 224}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - uses: actions/cache/restore@v4
+        with: {path: /tmp/set, key: "photos-${{ hashFiles('tools/photo/build.py', 'tools/photo/edits.py') }}", fail-on-cache-miss: true}
+      - run: |
+          pip install -q -r tools/face/requirements.txt 2>&1 | tail -2
+          pip install -q torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cpu; pip install -q pillow timm==1.0.12 "numpy<2" requests onnxsim "git+https://github.com/lyakaap/ISC21-Descriptor-Track-1st" 2>&1 | tail -2
+          python tools/photo/convert.py ${{ matrix.model }} ${{ matrix.size }} /tmp/set /tmp/out 2>&1 | grep -v "^20..-\|^E0000\|^W0000\|^I0000"
+          sha256sum /tmp/out/*
+      - name: Same TFLite version as the app
+        run: |
+          python -m venv /tmp/v16 && /tmp/v16/bin/pip install -q tensorflow-cpu==2.16.1 2>&1 | tail -1
+          set -o pipefail
+          /tmp/v16/bin/python - <<'P' 2>&1 | grep -v "^20\|E0000"
+          import tensorflow as tf, numpy as np, glob, time
+          for f in sorted(glob.glob("/tmp/out/*.tflite")):
+              i = tf.lite.Interpreter(f, num_threads=4); i.allocate_tensors(); d = i.get_input_details()[0]
+              i.set_tensor(d["index"], np.random.default_rng(1).random(d["shape"], np.float32)); i.invoke(); y = i.get_tensor(i.get_output_details()[0]["index"])
+              t = time.time(); [i.invoke() for _ in range(10)]; print("TF", tf.__version__, f, f"{(time.time() - t) * 100:.0f} ms ok", y.shape, float((y * y).sum()))
+          P
+      - name: Into the app
+        run: |
+          cp /tmp/out/sscd_disc_mixup_224_f16.tflite app/src/main/assets/photo_copy.tflite
+          git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/src/main/assets/photo_copy.tflite; git diff --cached --quiet || { git commit -qm "ข้อ 3: โมเดลหารูปแต่ง (SSCD) ที่แปลงแล้ว แบบ 16 บิต"; git pull -q --rebase; git push -q; }
+      - uses: actions/upload-artifact@v4
+        with: {name: "tflite-${{ matrix.model }}-${{ matrix.size }}", path: /tmp/out, retention-days: 7}
+

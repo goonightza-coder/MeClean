@@ -108,6 +108,7 @@ private fun groupTitle(g: DuplicateGroup): String {
         MatchKind.EXACT -> if (g.category == Category.FILE) "ซ้ำเป๊ะ $n $u" else "ซ้ำตรงกัน $n $u"
         MatchKind.SIMILAR -> "คล้ายกัน $n $u · ${g.similarityPercent}%"
         MatchKind.AI_SIMILAR -> "คล้ายกัน (AI) $n $u · ${g.similarityPercent}%"
+        MatchKind.EDITED -> "แต่งภาพ/ต่างบางจุด $n $u"
         MatchKind.BLURRY -> "ภาพเบลอ/มืด"
         MatchKind.CONTENT -> "เนื้อหาเหมือนกัน $n $u · ข้อความตรงกัน"
         MatchKind.NEAR -> "เวอร์ชันใกล้เคียง $n $u · ${g.similarityPercent}%"
@@ -266,6 +267,7 @@ fun GroupsScreen(
             if (undo && tab != Category.FOLDER) {
                 val taken = shown.filter { g -> g.kind != MatchKind.EXACT && g.items.any { it.image.id in selected } }.mapTo(HashSet()) { it.kind }
                 val note = when {
+                    MatchKind.EDITED in taken -> (if (MatchKind.BLURRY in taken) "ภาพเบลอ/มืดไม่มีใบสำรอง · " else "") + "กลุ่มแต่งภาพ/ต่างบางจุด แต่ละใบไม่เหมือนกันทั้งหมด (สลิปอาจต่างกันแค่ตัวเลข) กด \"ตรวจสอบ\" ก่อนลบ กู้คืนจากถังขยะได้ประมาณ 30 วัน"
                     MatchKind.BLURRY in taken -> "ภาพเบลอ/มืดที่เลือกไม่มีใบสำรอง แตะรูปเพื่อเก็บไว้ได้ กู้คืนจากถังขยะได้ประมาณ 30 วัน"
                     taken.isEmpty() -> null
                     tab == Category.FILE -> "ไฟล์ที่แค่คล้ายกันอาจมีเนื้อหาต่างกัน แตะ \"ลบ\" เพื่อเก็บไว้ได้ กู้คืนจากถังขยะได้ประมาณ 30 วัน"
@@ -283,8 +285,8 @@ fun GroupsScreen(
                     onClick = {
                         when {
                             undo -> vm.unselectShown()
-                            // the filter already says what is meant
-                            filter in KIND_FILTERS || (kinds.size == 1 && kinds.first().bulkByDefault) -> vm.selectAll(kinds)
+                            // the filter already says what is meant, unless edited copies are among them
+                            (filter in KIND_FILTERS && MatchKind.EDITED !in kinds) || (kinds.size == 1 && kinds.first().bulkByDefault) -> vm.selectAll(kinds)
                             else -> askKinds = true
                         }
                     },
@@ -362,6 +364,7 @@ private fun KindSheet(tab: Category, groups: List<DuplicateGroup>, selected: Set
                     MatchKind.EXACT -> "ตรงกันทุกไบต์" to "${l.size} กลุ่ม"
                     MatchKind.SIMILAR -> "คล้ายกัน" to "${l.size} กลุ่ม · อาจเป็นคนละจังหวะ"
                     MatchKind.AI_SIMILAR -> "คล้ายกัน (AI)" to "${l.size} กลุ่ม · อาจเป็นคนละจังหวะ"
+                    MatchKind.EDITED -> "แต่งภาพ/ต่างบางจุด" to "${l.size} กลุ่ม · สี ครอป หรือข้อความต่างกัน ดูก่อนลบ"
                     MatchKind.BLURRY -> "ภาพเบลอ/มืด" to "ไม่มีใบสำรอง จะถูกเลือกทุกรูป"
                     MatchKind.CONTENT -> "เนื้อหาเหมือนกัน" to "${l.size} กลุ่ม · รูปในไฟล์อาจต่างกัน"
                     MatchKind.NEAR -> "เวอร์ชันใกล้เคียง" to "${l.size} กลุ่ม · อาจเป็นคนละฉบับ เปิดดูก่อนลบ"

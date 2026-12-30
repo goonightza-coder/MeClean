@@ -30,7 +30,7 @@ class MeCleanApp : Application(), ImageLoaderFactory {
     val scanRepo: ScanRepository by lazy { ScanRepository(this) }
     val people: PeopleRepository by lazy { PeopleRepository(this) }
 
-    fun newScanner(): ImageScanner = DuplicateEngine(this, embedder)
+    fun newScanner(): ImageScanner = DuplicateEngine(this, embedder) { TfliteImageEmbedder(this, "photo_copy.tflite") }
 
     /** Scanner for VIDEO / FILE / FOLDER (IMAGE uses [newScanner]). */
     fun categoryScanner(c: Category): CategoryScanner = when (c) {

@@ -7,6 +7,7 @@ local.properties
 *.iml
 app/src/main/assets/*.tflite
 !app/src/main/assets/face_*.tflite
+!app/src/main/assets/photo_copy.tflite
 captures/
 .externalNativeBuild/
 .cxx/

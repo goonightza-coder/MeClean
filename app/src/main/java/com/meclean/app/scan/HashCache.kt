@@ -41,6 +41,9 @@ class HashCache(context: Context) :
         val hasEmbedding: Boolean,
         val embedding: FloatArray?,
         val embeddingFailed: Boolean,
+        /** The vector of the copy model is stored ([forEachCopyVector]) / could not be made. */
+        val hasCopy: Boolean = false,
+        val copyFailed: Boolean = false,
     )
 
     private class Pending(val mediaId: Long, val sizeBytes: Long, val dateModifiedSec: Long) {
@@ -50,6 +53,8 @@ class HashCache(context: Context) :
         var signatureFailed: Boolean = false
         var embedding: ByteArray? = null
         var embeddingFailed: Boolean = false
+        var copy: ByteArray? = null
+        var copyFailed: Boolean = false
     }
 
     private val pendingLock = Any()
@@ -80,24 +85,36 @@ class HashCache(context: Context) :
                 "emb_failed INTEGER NOT NULL DEFAULT 0, " +
                 "gray32 BLOB, " +
                 "embedding BLOB, " +
-                "sig_ver INTEGER NOT NULL DEFAULT 2)"
+                "sig_ver INTEGER NOT NULL DEFAULT 2, " +
+                "copy_emb BLOB, " +
+                "copy_failed INTEGER NOT NULL DEFAULT 0)"
         )
+        createPairs(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         // v2: transparent pictures are analysed over grey. Old rows get sig_ver 1; [loadAll] ignores
         // them for formats that can be transparent, everything else keeps its cached work.
-        if (oldVersion == 1) {
-            onCreate(db)
-            db.execSQL("ALTER TABLE $TABLE ADD COLUMN sig_ver INTEGER NOT NULL DEFAULT 1")
+        // v3: vectors of the copy model and what the comparison of two pictures said.
+        if (oldVersion == 1 || oldVersion == 2) {
+            if (oldVersion == 1) db.execSQL("ALTER TABLE $TABLE ADD COLUMN sig_ver INTEGER NOT NULL DEFAULT 1")
+            db.execSQL("ALTER TABLE $TABLE ADD COLUMN copy_emb BLOB")
+            db.execSQL("ALTER TABLE $TABLE ADD COLUMN copy_failed INTEGER NOT NULL DEFAULT 0")
+            createPairs(db)
         } else {
             db.execSQL("DROP TABLE IF EXISTS $TABLE")
+            db.execSQL("DROP TABLE IF EXISTS $PAIRS")
             onCreate(db)
         }
     }
 
+    private fun createPairs(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS $PAIRS (pair INTEGER PRIMARY KEY NOT NULL, mark INTEGER NOT NULL, note INTEGER NOT NULL)")
+    }
+
     override fun onDowngrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         db.execSQL("DROP TABLE IF EXISTS $TABLE")
+        db.execSQL("DROP TABLE IF EXISTS $PAIRS")
         onCreate(db)
     }
 
@@ -133,16 +150,19 @@ class HashCache(context: Context) :
         for (img in images) byId[img.id] = img
         val out = HashMap<Long, Entry>(images.size * 2 + 16)
         try {
-            readableDatabase.rawQuery("SELECT $LIGHT_COLUMNS, sig_ver FROM $TABLE", null).use { c ->
+            readableDatabase.rawQuery("SELECT $LIGHT_COLUMNS, sig_ver, (copy_emb IS NOT NULL), copy_failed FROM $TABLE", null).use { c ->
                 while (c.moveToNext()) {
                     val id = c.getLong(0)
                     val img = byId[id] ?: continue
                     if (c.getLong(1) != img.sizeBytes || c.getLong(2) != img.dateModifiedSec) continue
                     val e = readEntry(c, false)
-                    out[id] = if (c.getInt(16) >= SIG_VERSION || img.mime !in ALPHA_MIMES) e else Entry(
+                    val old = c.getInt(16) < SIG_VERSION && img.mime in ALPHA_MIMES
+                    out[id] = Entry(
                         mediaId = e.mediaId, sizeBytes = e.sizeBytes, dateModifiedSec = e.dateModifiedSec,
                         partialHash = e.partialHash, fullHash = e.fullHash,
-                        signature = null, signatureFailed = false, hasEmbedding = false, embedding = null, embeddingFailed = false,
+                        signature = if (old) null else e.signature, signatureFailed = !old && e.signatureFailed,
+                        hasEmbedding = !old && e.hasEmbedding, embedding = null, embeddingFailed = !old && e.embeddingFailed,
+                        hasCopy = c.getInt(17) != 0, copyFailed = c.getInt(18) != 0,
                     )
                 }
             }
@@ -178,7 +198,12 @@ class HashCache(context: Context) :
      * Streams cached embeddings for [ids] (validity must already be known, e.g. from [loadAll]).
      * Ids without an embedding are skipped.
      */
-    fun forEachEmbedding(ids: List<Long>, action: (mediaId: Long, embedding: FloatArray) -> Unit) {
+    fun forEachEmbedding(ids: List<Long>, action: (mediaId: Long, embedding: FloatArray) -> Unit) = forEachVector("embedding", ids, action)
+
+    /** The same for the vectors of the copy model. */
+    fun forEachCopyVector(ids: List<Long>, action: (mediaId: Long, vector: FloatArray) -> Unit) = forEachVector("copy_emb", ids, action)
+
+    private fun forEachVector(column: String, ids: List<Long>, action: (Long, FloatArray) -> Unit) {
         if (ids.isEmpty()) return
         try {
             val db = readableDatabase
@@ -187,7 +212,7 @@ class HashCache(context: Context) :
                 val end = min(ids.size, start + ID_CHUNK)
                 val inList = ids.subList(start, end).joinToString(",")
                 db.rawQuery(
-                    "SELECT media_id, embedding FROM $TABLE WHERE embedding IS NOT NULL AND media_id IN ($inList)",
+                    "SELECT media_id, $column FROM $TABLE WHERE $column IS NOT NULL AND media_id IN ($inList)",
                     null,
                 ).use { c ->
                     while (c.moveToNext()) {
@@ -216,7 +241,10 @@ class HashCache(context: Context) :
         signatureFailed: Boolean = false,
         embedding: FloatArray? = null,
         embeddingFailed: Boolean = false,
+        copy: FloatArray? = null,
+        copyFailed: Boolean = false,
     ) {
+        val encodedCopy = if (copy != null) encodeEmbedding(copy) else null
         val encodedEmbedding = if (embedding != null) encodeEmbedding(embedding) else null
         val shouldFlush = synchronized(pendingLock) {
             val existing = pending[image.id]
@@ -234,6 +262,8 @@ class HashCache(context: Context) :
             if (signatureFailed) p.signatureFailed = true
             if (encodedEmbedding != null) p.embedding = encodedEmbedding
             if (embeddingFailed) p.embeddingFailed = true
+            if (encodedCopy != null) p.copy = encodedCopy
+            if (copyFailed) p.copyFailed = true
             pending.size >= BATCH_SIZE
         }
         if (shouldFlush) flush()
@@ -252,6 +282,47 @@ class HashCache(context: Context) :
         }
         if (batch.isEmpty()) return
         synchronized(writeLock) { writeBatch(batch) }
+    }
+
+    /** What earlier comparisons of two pictures said ([PairBook]). */
+    internal fun loadPairs(): PairBook {
+        val out = PairBook()
+        try {
+            readableDatabase.rawQuery("SELECT pair, mark, note FROM $PAIRS", null).use { c ->
+                while (c.moveToNext()) out.add(c.getLong(0), c.getLong(1), c.getLong(2))
+            }
+        } catch (e: Exception) {
+            // compared again
+        }
+        return out
+    }
+
+    /** Stores [rows]; [only] = everything else is forgotten, so pairs of deleted pictures do not pile up. */
+    internal fun savePairs(rows: PairBook, only: Boolean) {
+        try {
+            synchronized(writeLock) {
+                val db = writableDatabase
+                db.beginTransaction()
+                try {
+                    if (only) db.delete(PAIRS, null, null)
+                    db.compileStatement("INSERT OR REPLACE INTO $PAIRS (pair, mark, note) VALUES (?, ?, ?)").use { st ->
+                        rows.forEach { key, mark, note ->
+                            st.bindLong(1, key)
+                            st.bindLong(2, mark)
+                            st.bindLong(3, note)
+                            st.executeInsert()
+                        }
+                    }
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+            }
+        } catch (e: Exception) {
+            // cache write failure is never fatal
+        } catch (e: OutOfMemoryError) {
+            // same
+        }
     }
 
     /** Deletes rows whose media id is not in [validIds]. */
@@ -289,7 +360,10 @@ class HashCache(context: Context) :
     fun clear() {
         synchronized(pendingLock) { pending = LinkedHashMap() }
         try {
-            synchronized(writeLock) { writableDatabase.delete(TABLE, null, null) }
+            synchronized(writeLock) {
+                writableDatabase.delete(TABLE, null, null)
+                writableDatabase.delete(PAIRS, null, null)
+            }
         } catch (e: Exception) {
             // ignore
         }
@@ -351,6 +425,13 @@ class HashCache(context: Context) :
                     } else if (p.embeddingFailed) {
                         cv.put("emb_failed", FLAG_ON)
                     }
+                    val copy = p.copy
+                    if (copy != null) {
+                        cv.put("copy_emb", copy)
+                        cv.put("copy_failed", FLAG_OFF)
+                    } else if (p.copyFailed) {
+                        cv.put("copy_failed", FLAG_ON)
+                    }
                     if (cv.size() > 0) db.update(TABLE, cv, "media_id=?", arrayOf(idArg))
                 }
                 db.setTransactionSuccessful()
@@ -411,10 +492,11 @@ class HashCache(context: Context) :
 
     companion object {
         const val DB_NAME = "meclean_scan_cache.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
         private const val SIG_VERSION: Int = 2
         private val ALPHA_MIMES = setOf("image/png", "image/webp", "image/gif", "image/avif")
         private const val TABLE = "image_cache"
+        private const val PAIRS = "copy_pairs"
         private const val BATCH_SIZE = 256
         private const val ID_CHUNK = 400
         private const val FLAG_ON: Int = 1
