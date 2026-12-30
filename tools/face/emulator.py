@@ -111,6 +111,15 @@ if before:  # what an update does to someone who used the version before
     search(); judge("before"); cell("คนที่ 1"); tap("แก้ชื่อ"); sh("adb shell input text Mae"); time.sleep(1); tap("บันทึก", 5)
     y = [b for a, b in texts() if "20" in a and a[-4:].isdigit()][-1][3] + 150; sh(f"adb shell input swipe 200 {y} 200 {y} 900"); time.sleep(1.5); tap("ไม่ใช่คนนี้", 6); judge("before, with a name and one taken out")
     print(sh(f"adb install -r -g {apk}", 300)); sh("adb shell am start -W -n com.meclean.app/.MainActivity"); time.sleep(12); show("home after the update"); tap("คนในรูป", 5); show("people after the update"); judge("after the update"); left("after the update")
+    def facts(tagname):
+        c = sqlite3.connect("/tmp/people.db"); print(f"@@@ {tagname}: held {c.execute('SELECT COUNT(*) FROM face WHERE held=1').fetchone()[0]}, of Mae {c.execute('SELECT COUNT(*) FROM face f JOIN cluster c ON c.id=f.cluster JOIN person p ON p.id=c.person WHERE p.name=?', ('Mae',)).fetchone()[0]}, refused {c.execute('SELECT COUNT(*) FROM refused').fetchone()[0]}, photos by reader {c.execute('SELECT reader, COUNT(*) FROM photo GROUP BY reader').fetchall()}, faces {c.execute('SELECT COUNT(*) FROM face').fetchone()[0]}, clarity not read {c.execute('SELECT COUNT(*) FROM face WHERE ABS(clarity-10.8)<0.00001').fetchone()[0]}, names {c.execute('SELECT name, number FROM person WHERE name IS NOT NULL').fetchall()}")
+    facts("after the update"); t0 = time.time()
+    tap("อ่านใหม่", 3) ; show("reading again")
+    while time.time() - t0 < 400:
+        t = " ".join(a for a, _ in texts())
+        if "กำลัง" not in t and "ตรวจแล้ว" in t: break
+        time.sleep(3)
+    print("reading again took %.0f s" % (time.time() - t0)); time.sleep(4); show("people read again"); judge("read again"); facts("read again"); left("read again")
     sh("adb shell pm clear com.meclean.app"); [sh(f"adb shell pm grant com.meclean.app android.permission.{x}") for x in ("READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO", "POST_NOTIFICATIONS")]
 search(); judge("after the search")
 

@@ -336,7 +336,7 @@ fun SettingsScreen(vm: MainViewModel, people: PeopleViewModel, onTab: (String) -
             PeopleSection(people)
             MemorySection(vm)
             Text(
-                "MeClean 1.11 · ทำงานในเครื่อง ไม่อัปโหลดรูป",
+                "MeClean 1.12 · ทำงานในเครื่อง ไม่อัปโหลดรูป",
                 color = p.muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 4.dp),
             )
         }
