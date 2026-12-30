@@ -64,6 +64,21 @@ for name, X in (("one", E), ("flip", E2)):
         for mg in (.05, .10):
             q = (s1[:, 0] >= t) & (s1[:, 0] - s1[:, 1] >= mg); print(f"  {name} side face to person: bar {t} margin {mg}: given {q.mean()*100:.1f}% right {top[q].mean()*100:.2f}%")
 
+# ---------------------------------------------------------------- LFW: every picture as it is and as a small or shaken one
+r = np.random.default_rng(8); rows = []; D = [sorted(glob.glob(d + "/*.jpg")) for d in sorted(glob.glob(f"{src}/lfw/*"))]; one = [d for d in D if len(d) == 1]; r.shuffle(one)
+for who, l in enumerate([d for d in D if len(d) >= 4] + one[:1500]):
+    for f in l[:40]:
+        im = load(f)
+        for bad in (0, 1):
+            if bad:
+                k = r.uniform(0.18, 0.5); im = cv2.resize(im, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+                if r.random() < .5: im = cv2.GaussianBlur(im, (0, 0), r.uniform(.6, 1.4))
+            fs = F.find(im)
+            if not fs: continue
+            c = np.array([im.shape[1], im.shape[0]]) / 2; b = min(fs, key=lambda q: np.hypot(*(np.array([q["x"] + q["w"] / 2, q["y"] + q["h"] / 2]) - c)))
+            b.update(label=who, photo=len(rows), day=int(r.integers(14000, 17000)), age=bad); rows.append(b)
+write(f"{out}/lfw.bin", rows); print("LFW faces", len(rows), "clear", [round(float(np.mean([q["clear"] for q in rows if q["age"] == b])), 2) for b in (0, 1)])
+
 # ---------------------------------------------------------------- family album
 truth = {}
 for line in open(f"{src}/gallagher/truth.txt", encoding="latin1"):

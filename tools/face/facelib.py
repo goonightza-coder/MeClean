@@ -1,5 +1,7 @@
-"""The app's own way of finding and reading faces (FaceNets.kt, FaceMath.kt) in Python, for the tests."""
+"""The app's own way of finding and reading faces (FaceNets.kt, FaceMath.kt) in Python, for the tests.
+READ=1 in the environment reads them as versions up to 1.11 did."""
 import os
+OLD = os.environ.get("READ") == "1"
 import numpy as np, cv2, tensorflow as tf
 
 REF = np.array([[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366], [41.5493, 92.3655], [70.7299, 92.2041]], np.float32)
@@ -88,20 +90,32 @@ class Finder:
                 if i > 0.35 * (a + b - i) or i > 0.7 * min(a, b): break
             else: keep.append(f)
         return [s.read(im, f) for f in keep if min(f[3], f[4]) >= 20]
+    def again(s, im, f):
+        """The five points, looked up again with the face 140, 220 and 320 pixels wide."""
+        got = []; x, y, w, h = f[1:5]
+        for wide in (140, 220, 320):
+            k = wide / max(w, h); X, Y = x + w / 2 - 320 / k, y + h / 2 - 320 / k; best = None
+            c = cv2.warpAffine(im, np.array([[k, 0, -X * k], [0, k, -Y * k]], np.float32), (640, 640), flags=cv2.INTER_LINEAR) if k >= .5 else cv2.warpAffine(cv2.resize(im, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA), np.array([[2 * k, 0, -X * k], [0, 2 * k, -Y * k]], np.float32), (640, 640), flags=cv2.INTER_LINEAR)
+            for q in decode(s.yn(c), 0.4):
+                if abs(q[1] + q[3] / 2 - 320) < wide * .35 and abs(q[2] + q[4] / 2 - 320) < wide * .35 and wide * .55 < max(q[3], q[4]) < wide * 1.7:
+                    i = max(0, min(q[1] + q[3], 320 + w * k / 2) - max(q[1], 320 - w * k / 2)) * max(0, min(q[2] + q[4], 320 + h * k / 2) - max(q[2], 320 - h * k / 2)); i /= q[3] * q[4] + w * h * k * k - i
+                    if best is None or i > most: best, most = q, i
+            if best is not None: got.append(best[5] / k + np.array([X, Y], np.float32))
+        return np.mean(got, 0).astype(np.float32) if got else f[5]
     def read(s, im, f):
-        H, W = im.shape[:2]; m = similarity(f[5], REF); k = np.hypot(m[0, 0], m[1, 0]); src = im
+        H, W = im.shape[:2]; m = similarity(f[5] if OLD else s.again(im, f), REF); k = np.hypot(m[0, 0], m[1, 0]); src = im
         n = 1
         while k * n < 0.5: n *= 2
         if n > 1:
             src = cv2.resize(im, (max(1, W // n), max(1, H // n)), interpolation=cv2.INTER_AREA); m = m.copy(); m[:, :2] *= n
         crop = cv2.warpAffine(src, m, (112, 112), flags=cv2.INTER_LINEAR); rgb = crop[:, :, ::-1]
         a = s.sf(rgb)[0].reshape(-1); b = s.sf(rgb[:, ::-1])[0].reshape(-1); ln = float(np.linalg.norm(a)); fr = frontal(f[5])
-        o = dict(score=float(f[0]), x=f[1], y=f[2], w=f[3], h=f[4], pts=f[5], emb=norm(a).astype(np.float32), emb2=norm(norm(a) + norm(b)).astype(np.float32), len=ln, front=fr)
+        o = dict(score=float(f[0]), x=f[1], y=f[2], w=f[3], h=f[4], pts=f[5], emb=(norm(a) if OLD else norm(norm(a) + norm(b))).astype(np.float32), emb2=norm(norm(a) + norm(b)).astype(np.float32), len=ln, front=fr)
         o["clear"] = bool(min(f[3], f[4]) >= 30 and f[0] >= 0.78 and fr >= 0.25 and ln >= 10.8)
         q = body_box(o, W, H); o["hasbody"] = q is not None; o["body"] = np.zeros(1024, np.float32); o["colour"] = np.zeros(96, np.float32)
         if q:
             c = im[q[1]:q[3], q[0]:q[2]]; o["colour"] = colours(c).astype(np.float32)
-            if s.mb: o["body"] = norm(s.mb(cv2.resize(c, (224, 224), interpolation=cv2.INTER_AREA)[:, :, ::-1] / 255.0)[0].reshape(-1)).astype(np.float32)
+            if s.mb and False: o["body"] = norm(s.mb(cv2.resize(c, (224, 224), interpolation=cv2.INTER_AREA)[:, :, ::-1] / 255.0)[0].reshape(-1)).astype(np.float32)
         return o
 
 FIELDS = ("label", "photo", "day", "clear", "hasbody", "age")

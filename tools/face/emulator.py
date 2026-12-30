@@ -108,9 +108,29 @@ def cell(name):  # the picture above a person's name
         time.sleep(1)
     print("!! no person", name)
 if before:  # what an update does to someone who used the version before
-    search(); judge("before"); cell("คนที่ 1"); tap("แก้ชื่อ"); sh("adb shell input text Mae"); time.sleep(1); tap("บันทึก", 5)
+    more = []  # above 200 photos the app asks before it reads them all again
+    def add(k, d): save(read(glob.glob(d + "/*")[0], 700), [tag(d)]); more.append(sorted(glob.glob("/tmp/album/*"))[-1]); truth[os.path.basename(more[-1])] = [tag(d)]; sh(f"adb push '{more[-1]}' /sdcard/Pictures/album/")
+    def scan(): sh("adb shell content call --method scan_volume --uri content://media --arg external_primary"); time.sleep(5)
+    for k, d in enumerate(single[100:140]): add(k, d)
+    scan(); search(); judge("before"); cell("คนที่ 1"); tap("แก้ชื่อ"); sh("adb shell input text Mae"); time.sleep(1); tap("บันทึก", 5)
     y = [b for a, b in texts() if "20" in a and a[-4:].isdigit()][-1][3] + 150; sh(f"adb shell input swipe 200 {y} 200 {y} 900"); time.sleep(1.5); tap("ไม่ใช่คนนี้", 6); judge("before, with a name and one taken out")
-    print(sh(f"adb install -r -g {apk}", 300)); sh("adb shell am start -W -n com.meclean.app/.MainActivity"); time.sleep(12); show("home after the update"); tap("คนในรูป", 5); show("people after the update"); judge("after the update"); left("after the update")
+    def held(): c = sqlite3.connect("/tmp/people.db"); return dict(c.execute("SELECT id, photo FROM face WHERE held=1").fetchall())
+    was = held(); names = {int(i): f for i, f in re.findall(r"_id=(\d+), _display_name=(\S+)", sh("adb shell content query --uri content://media/external/images/media --projection _id:_display_name"))}
+    edited = next(p for p in was.values() if len(truth[names[p]]) == 1); cv2.imwrite("/tmp/e.jpg", np.clip(cv2.imread("/tmp/album/" + names[edited]).astype(np.float32) * 1.25 + 12, 0, 255).astype(np.uint8)); sh(f"adb push /tmp/e.jpg '/sdcard/Pictures/album/{names[edited]}'")
+    for k, d in enumerate(single[140:145]): add(k, d)
+    scan(); print(sh(f"adb install -r -g {apk}", 300)); sh("adb shell am start -W -n com.meclean.app/.MainActivity"); time.sleep(12); show("home after the update"); tap("คนในรูป", 20); show("people after the update"); judge("after the update"); left("after the update")
+    def facts(tagname):
+        c = sqlite3.connect("/tmp/people.db"); print(f"@@@ {tagname}: held {c.execute('SELECT COUNT(*) FROM face WHERE held=1').fetchone()[0]}, of Mae {c.execute('SELECT COUNT(*) FROM face f JOIN cluster c ON c.id=f.cluster JOIN person p ON p.id=c.person WHERE p.name=?', ('Mae',)).fetchone()[0]}, refused {c.execute('SELECT COUNT(*) FROM refused').fetchone()[0]}, photos by reader {c.execute('SELECT reader, COUNT(*) FROM photo GROUP BY reader').fetchall()}, faces {c.execute('SELECT COUNT(*) FROM face').fetchone()[0]}, clarity not read {c.execute('SELECT COUNT(*) FROM face WHERE ABS(clarity-10.8)<0.00001').fetchone()[0]}, names {c.execute('SELECT name, number FROM person WHERE name IS NOT NULL').fetchall()}")
+    facts("after the update"); t0 = time.time()
+    tap("รออ่าน", 3) ; show("reading again")
+    while time.time() - t0 < 400:
+        t = " ".join(a for a, _ in texts())
+        if "กำลัง" not in t and "ตรวจแล้ว" in t: break
+        time.sleep(3)
+    print("reading again took %.0f s" % (time.time() - t0)); time.sleep(4); show("people read again"); judge("read again"); facts("read again"); left("read again")
+    now = held(); print(f"@@@ judged faces {len(was)}: same id {sum(1 for i, p in was.items() if p != edited and now.get(i) == p)}, in the edited photo {list(was.values()).count(edited)}, there now {list(now.values()).count(edited)}")
+    for x in more: sh(f"adb shell rm '/sdcard/Pictures/album/{os.path.basename(x)}'"); truth.pop(os.path.basename(x)); os.remove(x)
+    scan()
     sh("adb shell pm clear com.meclean.app"); [sh(f"adb shell pm grant com.meclean.app android.permission.{x}") for x in ("READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO", "POST_NOTIFICATIONS")]
 search(); judge("after the search")
 

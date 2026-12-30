@@ -61,9 +61,11 @@ data class PeopleData(
     val whoIsIn: Map<Long, Set<Long>> = emptyMap(),
     /** Photos with exactly one face. */
     val alone: Set<Long> = emptySet(),
-    /** Photos already looked at / not yet looked at. */
+    /** Photos already looked at / still to be looked at, or to be looked at again. */
     val checked: Int = 0,
     val waiting: Int = 0,
+    /** Of [waiting]: photos whose faces are known, but were read by an older version of the app. They count as [checked] too. */
+    val outdated: Int = 0,
     /** Person -> how many faces the user gave them that the last sort already used. */
     val told: Map<Long, Int> = emptyMap(),
 ) {
@@ -172,8 +174,11 @@ class PeopleRepository(private val app: MeCleanApp) {
 
     // ---------------------------------------------------------------- scan
 
-    /** Call while the app is on screen (the caller starts PeopleService right after). */
-    fun start() {
+    /**
+     * Call while the app is on screen (the caller starts PeopleService right after). With [onlyNew]
+     * photos whose faces are known from an older version are left for later.
+     */
+    fun start(onlyNew: Boolean = false) {
         if (isRunning) return
         prefs.edit().putBoolean("enabled", true).apply()
         _enabled.value = true
@@ -190,7 +195,7 @@ class PeopleRepository(private val app: MeCleanApp) {
                 wipeJob?.join()
                 endSort()
                 if (runs.get() == me) _progress.value = PeopleProgress(PeoplePhase.WAITING, startedMs = System.currentTimeMillis())
-                findFaces()
+                findFaces(onlyNew)
                 if (unsorted) group()
                 reload()
                 _progress.update { it.copy(phase = PeoplePhase.DONE) }
@@ -237,17 +242,20 @@ class PeopleRepository(private val app: MeCleanApp) {
         null
     }
 
-    private suspend fun findFaces() {
+    private suspend fun findFaces(onlyNew: Boolean) {
         // both scans together would fight for memory and cores
         while (app.scanRepo.isRunning) delay(1000)
         val everything = MediaStoreReader.queryImages(app, emptySet())
         val all = wanted(everything)
         val alive = if (Permissions.mediaGranted(app)) allPhotoIds() else null
-        val known = lock.withLock {
+        val known: Map<Long, Pair<Long, Long>>
+        val old: Set<Long>
+        lock.withLock {
             if (alive != null) db.noteMissing(alive, System.currentTimeMillis())
-            db.photos()
+            known = db.photos()
+            old = db.outdated()
         }
-        val todo = all.filter { known[it.id] != (it.dateModifiedSec to it.sizeBytes) }.sortedByDescending { it.dateTakenMs }
+        val todo = all.filter { known[it.id] != (it.dateModifiedSec to it.sizeBytes) && !(onlyNew && it.id in old) }.sortedByDescending { it.dateTakenMs }
         val began = System.currentTimeMillis()
         _progress.value = PeopleProgress(PeoplePhase.FACES, 0, todo.size, 0, began)
         if (todo.isEmpty()) return
@@ -295,6 +303,8 @@ class PeopleRepository(private val app: MeCleanApp) {
                 }
             }
         }
+        // everybody was read again: a very big album is sorted from scratch now, not only next week
+        if (todo.any { it.id in old }) prefs.edit().remove("fullSort").apply()
     }
 
     private fun read(nets: FaceNets, bmp: android.graphics.Bitmap): List<FaceDb.NewFace> {
@@ -307,7 +317,7 @@ class PeopleRepository(private val app: MeCleanApp) {
             val clear = size >= CLEAR_SIZE && f.score >= CLEAR_SCORE && front >= CLEAR_FRONT && r.clarity >= CLEAR_LENGTH
             // for choosing the picture that stands for a person
             val quality = f.score * (0.35f + 0.65f * front) * min(1f, size / 160f) * ((r.clarity - 8f) / 5f).coerceIn(0.1f, 1f)
-            out.add(FaceDb.NewFace(f, bmp.width, bmp.height, quality, clear, r.emb))
+            out.add(FaceDb.NewFace(f, bmp.width, bmp.height, quality, clear, r.emb, r.clarity))
         }
         return out
     }
@@ -374,7 +384,7 @@ class PeopleRepository(private val app: MeCleanApp) {
                 PeopleClusterer.Face(
                     f.photo, s.embs.getValue(f.id), f.clear, if (stays) cIndex[f.cluster] ?: -1 else -1,
                     person?.let { pIndex[it] } ?: -1, s.days[f.photo] ?: 0,
-                    s.refused[f.id]?.mapNotNull { pIndex[it] }?.toIntArray() ?: NOBODY,
+                    s.refused[f.id]?.mapNotNull { pIndex[it] }?.toIntArray() ?: NOBODY, f.clarity,
                 )
             },
             s.clusters.map { PeopleClusterer.Cluster(pIndex.getValue(it.value)) },
@@ -474,12 +484,14 @@ class PeopleRepository(private val app: MeCleanApp) {
             val images = wanted(MediaStoreReader.queryImages(app, emptySet()))
             val photos = images.associateBy { it.id }
             val known: Map<Long, Pair<Long, Long>>
+            val old: Set<Long>
             val faces: List<FaceRow>
             val personOf: Map<Long, Long>
             val rows: Map<Long, PersonRow>
             val asked: List<QuestionRow>
             lock.withLock {
                 known = db.photos()
+                old = db.outdated()
                 faces = db.faces().filter { it.photo in photos }
                 personOf = db.clusters()
                 rows = db.persons().associateBy { it.id }
@@ -516,8 +528,9 @@ class PeopleRepository(private val app: MeCleanApp) {
                 photos = photos,
                 whoIsIn = who,
                 alone = faces.groupingBy { it.photo }.eachCount().filterValues { it == 1 }.keys,
-                checked = images.count { known[it.id] == (it.dateModifiedSec to it.sizeBytes) },
+                checked = images.count { it.id in old || known[it.id] == (it.dateModifiedSec to it.sizeBytes) },
                 waiting = images.count { known[it.id] != (it.dateModifiedSec to it.sizeBytes) },
+                outdated = images.count { it.id in old && known[it.id] != (it.dateModifiedSec to it.sizeBytes) },
                 told = toldUsed,
             )
             synchronized(answered) {
@@ -692,7 +705,7 @@ class PeopleRepository(private val app: MeCleanApp) {
     private fun unhide(faces: Collection<FaceRow>) = synchronized(answered) { for (f in faces) assigned.remove(f.id) }
 
     private fun give(d: SQLiteDatabase, faces: List<FaceRow>, target: Long) {
-        // the ids of now: a photo that was read again meanwhile has new faces
+        // the ids of now: a photo that was edited and read again meanwhile has new faces
         val here = db.faces().mapTo(HashSet()) { it.id }
         val ids = faces.map { it.id }.filter { it in here }
         if (ids.isEmpty()) return
@@ -714,6 +727,8 @@ class PeopleRepository(private val app: MeCleanApp) {
                 d.execSQL("UPDATE person SET name=? WHERE id=?", arrayOf<Any?>(name.trim().take(40).ifEmpty { null }, it))
             }
             if (db.persons().any { it.id == target }) give(d, faces, target)
+            // none of the faces is there any more: nobody was made
+            if (person == null && target !in db.clusters().values) d.execSQL("DELETE FROM person WHERE id=$target")
         }
     }
 
@@ -758,7 +773,7 @@ class PeopleRepository(private val app: MeCleanApp) {
         private const val MAX_QUESTIONS = 10
 
         /** Raised when PeopleClusterer changes so much that every album should be sorted again. */
-        private const val SORTER = 3
+        private const val SORTER = 4
         private const val FULL_SORT = 15_000
 
         private const val SHOWN = PeopleClusterer.SHOWN
@@ -770,6 +785,6 @@ class PeopleRepository(private val app: MeCleanApp) {
         private const val CLEAR_SIZE = 30f
         private const val CLEAR_SCORE = 0.78f
         private const val CLEAR_FRONT = 0.25f
-        private const val CLEAR_LENGTH = 10.8f
+        private const val CLEAR_LENGTH = PeopleClusterer.CLEAR
     }
 }

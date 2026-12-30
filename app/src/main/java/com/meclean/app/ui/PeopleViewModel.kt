@@ -29,16 +29,17 @@ class PeopleViewModel(application: Application) : AndroidViewModel(application) 
     fun refresh() = repo.refresh()
 
     /** Must be called while the app is on screen. */
-    fun start() {
-        repo.start()
+    fun start(onlyNew: Boolean = false) {
+        repo.start(onlyNew)
         PeopleService.start(app)
     }
 
     /** A few new photos, or people left unsorted, are done without asking; the user turned this on. */
     fun startIfFewNew() {
         val waiting = repo.data.value.waiting
+        val new = waiting - repo.data.value.outdated // many to read again must not keep these waiting
         val phase = repo.progress.value.phase
-        if (repo.enabled.value && (waiting in 1..200 || (waiting == 0 && repo.leftUnsorted)) && phase != PeoplePhase.STOPPED && phase != PeoplePhase.ERROR && !repo.isRunning) start()
+        if (repo.enabled.value && (waiting in 1..200 || new in 1..200 || (waiting == 0 && repo.leftUnsorted)) && phase != PeoplePhase.STOPPED && phase != PeoplePhase.ERROR && !repo.isRunning) start(onlyNew = waiting > 200)
     }
 
     fun stop() = repo.stop()
