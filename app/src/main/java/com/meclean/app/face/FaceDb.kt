@@ -217,30 +217,47 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
     /**
      * Replaces what is known about [photo]; an empty list remembers "no faces in it". A face that was
      * already there (the photo was edited or looked at again) stays with its person, so nothing the
-     * user said about it is lost. In an unchanged photo it is known by its place, else by its looks.
+     * user said about it is lost. It is known by its place, else by its looks. In an unchanged photo
+     * it even keeps its id: the user may be looking at a screen full of these faces right now.
      */
     fun putPhoto(photo: Long, modified: Long, size: Long, faces: List<NewFace>) = tx { db ->
-        val unchanged = db.rawQuery("SELECT 1 FROM photo WHERE id=$photo AND modified=$modified AND size=$size", null).use { it.moveToFirst() }
+        var unchanged = false
+        var sameReader = true
+        db.rawQuery("SELECT modified, size, reader FROM photo WHERE id=$photo", null).use {
+            if (it.moveToFirst()) {
+                unchanged = it.getLong(0) == modified && it.getLong(1) == size
+                sameReader = it.getInt(2) == FaceNets.READER
+            }
+        }
         class Before(val box: FloatArray, val id: Long, val emb: FloatArray, val cluster: Long, val held: Int, val guess: Long, val likely: Float, val pile: Int)
         val before = ArrayList<Before>()
         db.rawQuery("SELECT emb, cluster, held, id, guess, likely, pile, l, t, r, b FROM face WHERE photo=$photo", null).use { c ->
             while (c.moveToNext()) unpack(c.getBlob(0))?.let { before.add(Before(FloatArray(4) { i -> c.getFloat(7 + i) }, c.getLong(3), it, c.getLong(1), c.getInt(2), c.getLong(4), c.getFloat(5), c.getInt(6))) }
         }
-        fun known(f: NewFace): Before? {
-            if (unchanged) {
-                val at = floatArrayOf(f.box.left / f.width, f.box.top / f.height, f.box.right / f.width, f.box.bottom / f.height)
-                val same = before.maxByOrNull { overlap(it.box, at) }
-                if (same != null && overlap(same.box, at) >= 0.5f) {
-                    before.remove(same)
-                    return same
-                }
-            }
-            val best = before.maxByOrNull { PeopleClusterer.dot(it.emb, f.emb) } ?: return null
-            if (PeopleClusterer.dot(best.emb, f.emb) < SAME_FACE) return null
-            before.remove(best)
-            return best
+        fun place(f: NewFace) = floatArrayOf(f.box.left / f.width, f.box.top / f.height, f.box.right / f.width, f.box.bottom / f.height)
+        // every face by its place first: one that only looks similar must not take another one's
+        val known = arrayOfNulls<Before>(faces.size)
+        for ((i, f) in faces.withIndex()) {
+            val at = place(f)
+            val old = before.maxByOrNull { overlap(it.box, at) } ?: break
+            if (overlap(old.box, at) < SAME_PLACE || (!unchanged && PeopleClusterer.dot(old.emb, f.emb) < SAME_THERE)) continue
+            known[i] = old
+            before.remove(old)
         }
-        db.delete("face", "photo=?", arrayOf(photo.toString()))
+        val alike = if (sameReader) SAME_FACE else SAME_FACE_OLD
+        for ((i, f) in faces.withIndex()) if (known[i] == null) {
+            val old = before.maxByOrNull { PeopleClusterer.dot(it.emb, f.emb) } ?: break
+            if (PeopleClusterer.dot(old.emb, f.emb) < alike) continue
+            known[i] = old
+            before.remove(old)
+        }
+        // the same photo, but a face the user has judged was not found this time: it stays as it was
+        val stay = if (!unchanged || before.isEmpty()) emptyList() else {
+            val judged = HashSet<Long>()
+            db.rawQuery("SELECT face FROM refused WHERE face IN (${before.joinToString(",") { it.id.toString() }})", null).use { while (it.moveToNext()) judged.add(it.getLong(0)) }
+            before.filter { it.held != 0 || it.id in judged }.map { it.id }
+        }
+        db.execSQL("DELETE FROM face WHERE photo=$photo AND id NOT IN (${stay.joinToString(",")})")
         db.delete("failed", "id=?", arrayOf(photo.toString()))
         db.insertWithOnConflict("photo", null, ContentValues().apply {
             put("id", photo)
@@ -248,14 +265,16 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
             put("size", size)
             put("reader", FaceNets.READER)
         }, SQLiteDatabase.CONFLICT_REPLACE)
-        for (f in faces) {
-            val old = known(f)
+        for ((i, f) in faces.withIndex()) {
+            val old = known[i]
+            val at = place(f)
             val id = db.insertOrThrow("face", null, ContentValues().apply {
+                if (old != null && unchanged) put("id", old.id) // in a changed photo the picture kept of it would be wrong
                 put("photo", photo)
-                put("l", f.box.left / f.width)
-                put("t", f.box.top / f.height)
-                put("r", f.box.right / f.width)
-                put("b", f.box.bottom / f.height)
+                put("l", at[0])
+                put("t", at[1])
+                put("r", at[2])
+                put("b", at[3])
                 put("quality", f.quality)
                 put("clear", if (f.clear) 1 else 0)
                 put("clarity", f.clarity)
@@ -268,7 +287,7 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
                 }
                 put("emb", ByteBuffer.allocate(f.emb.size * 4).order(ByteOrder.LITTLE_ENDIAN).also { b -> f.emb.forEach { b.putFloat(it) } }.array())
             })
-            if (old != null) db.execSQL("UPDATE refused SET face=$id WHERE face=${old.id}")
+            if (old != null && old.id != id) db.execSQL("UPDATE refused SET face=$id WHERE face=${old.id}")
         }
     }
 
@@ -401,6 +420,13 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
 
         /** The same face in the same photo, read twice. Different people of one photo are far below. */
         private const val SAME_FACE = 0.8f
+
+        /** ... once by an older [FaceNets.READER]: unclear faces look less like themselves then. */
+        private const val SAME_FACE_OLD = 0.65f
+
+        /** Two readings of one place: boxes that share this much, and in an edited photo look at least so alike. */
+        private const val SAME_PLACE = 0.4f
+        private const val SAME_THERE = 0.4f
         private const val KEEP_MS = 35L * 24 * 3600 * 1000
 
         /** Deletes the file and its journals. Every [FaceDb] must be closed before. */

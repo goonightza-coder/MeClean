@@ -178,7 +178,7 @@ class FaceNets(context: Context, threads: Int) : Closeable {
                 val size = max(it.width, it.height) * scale
                 kotlin.math.abs((it.left + it.right) / 2 - cx) * scale < wide * 0.35f && kotlin.math.abs((it.top + it.bottom) / 2 - cy) * scale < wide * 0.35f &&
                     size > wide * 0.55f && size < wide * 1.7f
-            }.maxByOrNull { it.score } ?: continue
+            }.maxByOrNull { FaceMath.overlap(it, f) } ?: continue // not the best score: that may be a neighbour
             for (k in 0 until 10) sum[k] += best.points[k]
             n++
         }

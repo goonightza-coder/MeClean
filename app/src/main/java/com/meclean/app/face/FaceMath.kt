@@ -60,6 +60,9 @@ object FaceMath {
         return if (w <= 0f || h <= 0f) 0f else w * h
     }
 
+    /** Shared part of two boxes of all that they cover: 1 = the same. */
+    fun overlap(a: FaceBox, b: FaceBox): Float = shared(a, b).let { it / (a.width * a.height + b.width * b.height - it) }
+
     /** One box per face: the best score wins; a box mostly inside a better one is the same face. */
     fun distinct(faces: List<FaceBox>): List<FaceBox> {
         val keep = ArrayList<FaceBox>()

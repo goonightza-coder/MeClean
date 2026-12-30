@@ -269,8 +269,8 @@ fun PeopleScreen(
                     } else if (data.waiting > 0) wide("new") {
                         RowCard(onClick = { vm.start() }) {
                             Line(
-                                if (data.outdated > 0) "จำหน้าได้แม่นขึ้นแล้ว · อ่านใหม่ ${num(data.waiting)} รูป" else "ยังไม่ได้ตรวจ ${num(data.waiting)} รูป",
-                                if (data.outdated > 0) "แตะเพื่อเริ่ม ชื่อและคำตอบที่ให้ไว้ไม่หาย" else "แตะเพื่อหาคนในรูปเหล่านี้", Modifier.weight(1f))
+                                if (data.outdated * 2 > data.waiting) "จำหน้าได้แม่นขึ้นแล้ว · รออ่าน ${num(data.waiting)} รูป" else "ยังไม่ได้ตรวจ ${num(data.waiting)} รูป",
+                                if (data.outdated * 2 > data.waiting) "แตะเพื่อเริ่ม ชื่อและคำตอบที่ให้ไว้ไม่หาย" else "แตะเพื่อหาคนในรูปเหล่านี้", Modifier.weight(1f))
                             Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = p.muted)
                         }
                     }

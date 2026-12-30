@@ -97,7 +97,9 @@ class Finder:
             k = wide / max(w, h); X, Y = x + w / 2 - 320 / k, y + h / 2 - 320 / k; best = None
             c = cv2.warpAffine(im, np.array([[k, 0, -X * k], [0, k, -Y * k]], np.float32), (640, 640), flags=cv2.INTER_LINEAR) if k >= .5 else cv2.warpAffine(cv2.resize(im, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA), np.array([[2 * k, 0, -X * k], [0, 2 * k, -Y * k]], np.float32), (640, 640), flags=cv2.INTER_LINEAR)
             for q in decode(s.yn(c), 0.4):
-                if abs(q[1] + q[3] / 2 - 320) < wide * .35 and abs(q[2] + q[4] / 2 - 320) < wide * .35 and wide * .55 < max(q[3], q[4]) < wide * 1.7 and (best is None or q[0] > best[0]): best = q
+                if abs(q[1] + q[3] / 2 - 320) < wide * .35 and abs(q[2] + q[4] / 2 - 320) < wide * .35 and wide * .55 < max(q[3], q[4]) < wide * 1.7:
+                    i = max(0, min(q[1] + q[3], 320 + w * k / 2) - max(q[1], 320 - w * k / 2)) * max(0, min(q[2] + q[4], 320 + h * k / 2) - max(q[2], 320 - h * k / 2)); i /= q[3] * q[4] + w * h * k * k - i
+                    if best is None or i > most: best, most = q, i
             if best is not None: got.append(best[5] / k + np.array([X, Y], np.float32))
         return np.mean(got, 0).astype(np.float32) if got else f[5]
     def read(s, im, f):
