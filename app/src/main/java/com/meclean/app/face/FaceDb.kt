@@ -217,8 +217,8 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
     /**
      * Replaces what is known about [photo]; an empty list remembers "no faces in it". A face that was
      * already there (the photo was edited or looked at again) stays with its person, so nothing the
-     * user said about it is lost. It is known by its place, else by its looks. In an unchanged photo
-     * it even keeps its id: the user may be looking at a screen full of these faces right now.
+     * user said about it is lost. In an unchanged photo it is known by its place, else by its looks, and
+     * keeps its id: the user may be looking at a screen full of these faces right now.
      */
     fun putPhoto(photo: Long, modified: Long, size: Long, faces: List<NewFace>) = tx { db ->
         var unchanged = false
@@ -235,22 +235,27 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
             while (c.moveToNext()) unpack(c.getBlob(0))?.let { before.add(Before(FloatArray(4) { i -> c.getFloat(7 + i) }, c.getLong(3), it, c.getLong(1), c.getInt(2), c.getLong(4), c.getFloat(5), c.getInt(6))) }
         }
         fun place(f: NewFace) = floatArrayOf(f.box.left / f.width, f.box.top / f.height, f.box.right / f.width, f.box.bottom / f.height)
-        // every face by its place first: one that only looks similar must not take another one's
         val known = arrayOfNulls<Before>(faces.size)
-        for ((i, f) in faces.withIndex()) {
-            val at = place(f)
-            val old = before.maxByOrNull { overlap(it.box, at) } ?: break
-            if (overlap(old.box, at) < SAME_PLACE || (!unchanged && PeopleClusterer.dot(old.emb, f.emb) < SAME_THERE)) continue
-            known[i] = old
-            before.remove(old)
+        fun byPlace() {
+            for ((i, f) in faces.withIndex()) if (known[i] == null) {
+                val at = place(f)
+                val old = before.maxByOrNull { overlap(it.box, at) } ?: break
+                if (overlap(old.box, at) < SAME_PLACE || (!unchanged && PeopleClusterer.dot(old.emb, f.emb) < SAME_THERE)) continue
+                known[i] = old
+                before.remove(old)
+            }
         }
-        val alike = if (sameReader) SAME_FACE else SAME_FACE_OLD
-        for ((i, f) in faces.withIndex()) if (known[i] == null) {
-            val old = before.maxByOrNull { PeopleClusterer.dot(it.emb, f.emb) } ?: break
-            if (PeopleClusterer.dot(old.emb, f.emb) < alike) continue
-            known[i] = old
-            before.remove(old)
+        fun byLooks() {
+            val alike = if (sameReader) SAME_FACE else SAME_FACE_OLD
+            for ((i, f) in faces.withIndex()) if (known[i] == null) {
+                val old = before.maxByOrNull { PeopleClusterer.dot(it.emb, f.emb) } ?: break
+                if (PeopleClusterer.dot(old.emb, f.emb) < alike) continue
+                known[i] = old
+                before.remove(old)
+            }
         }
+        // the surer way first: after mirroring or cutting, somebody else's face may be in the old place
+        if (unchanged) { byPlace(); byLooks() } else { byLooks(); byPlace() }
         // the same photo, but a face the user has judged was not found this time: it stays as it was
         val stay = if (!unchanged || before.isEmpty()) emptyList() else {
             val judged = HashSet<Long>()
