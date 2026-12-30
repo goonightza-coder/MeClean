@@ -4,10 +4,11 @@ import glob, os, sys
 import numpy as np
 Z = {os.path.basename(f)[:-4]: dict(np.load(f)) for f in glob.glob(sys.argv[1] + "/*.npz")}
 nz = lambda x: x / np.maximum(np.linalg.norm(x, axis=-1, keepdims=True), 1e-9)
+V = ["now", "p140", "p220", "p320", "pmean", "pmean+now"]
 def feats(d):
-    s, a = d["s"], d["a"]; S, SF, A, AF = s[:, 0], nz(s[:, 2] + s[:, 3]), a[:, 0], nz(a[:, 2] + a[:, 3])
-    return {"SFace (now)": S, "SFace points again": s[:, 2], "SFace points+mirror": SF, "Aura": A, "Aura points again": a[:, 2], "Aura points+mirror": AF,
-        "both": nz(np.hstack([S, A])), "both points again": nz(np.hstack([s[:, 2], a[:, 2]])), "both points+mirror": nz(np.hstack([SF, AF])), "both p+m, Aura x1.3": nz(np.hstack([SF, 1.3 * AF])), "both p+m, Aura x.7": nz(np.hstack([SF, .7 * AF]))}
+    e = d["e"].astype(np.float32); o = {}
+    for i, v in enumerate(V): o[v] = e[:, 2 * i]; o[v + " mirror"] = nz(e[:, 2 * i] + e[:, 2 * i + 1])
+    o["pmean moved a little"] = nz(e[:, 8] + e[:, 12::2].sum(1)); o["pmean moved, mirror"] = nz(e[:, 8] + e[:, 9] + e[:, 12:].sum(1)); o["p140+220+320"] = nz(e[:, 2] + e[:, 4] + e[:, 6]); o["now+p140+220+320 mirror"] = nz(e[:, :8].sum(1)); return o
 print("== pairs: how many of the same person are above the bar that 1 in 1000 / 10000 strangers reach")
 FE = {k: feats(d) for k, d in Z.items()}
 for name in next(iter(FE.values())):
@@ -52,24 +53,27 @@ def ridge(Xt, Xg, yg, ps, lam, extra=None):
         a = np.linalg.solve(K * sw[:, None] * sw[None] + lam * np.eye(len(y)), sw * (t - b)) * sw; o[:, i] = Kt @ a + b
     return o
 def lead(S, k): b = np.sort(S, 1); b2 = b[:, -2:-1] if S.shape[1] > 1 else b[:, -1:] * 0; top = S.argmax(1); return S.max(1) + k * (S.max(1) - b2[:, 0]), top
-def run(fe, most=400, how="now", lam=30., ctx=0., again=0, mix=.5, ln=0.):
+def run(fe, most=400, how="now", lam=30., ctx=0., again=0, mix=.5, ln=0., le=.5, part=.1, least=3, pile=0., sure=.62):
     out = []
     for name, d, J, kn in AL:
+        lenq = d["len"][:, 0]
         X = FE[name.split("-")[0]][fe][J]; g, l = gallery(d, J, kn, most); mid = X[d["clear"][J]].mean(0); X = nz(X - .7 * mid); w = d["who"][J]; yg = w[g]; ph = d["photo"][J]; mi = d["minute"][J]
         def score(X, g, yg):
             Y = X
             if how in ("white", "white+ridge"): W = whiten(X[g], yg, lam); Y = nz(X @ W)
-            S = closest(Y[l], Y[g], yg, kn)
+            S = closest(Y[l], Y[g], yg, kn, part, least)
             if how in ("ridge", "white+ridge"): S = (1 - mix) * S + mix * .5 * ridge(Y[l], Y[g], yg, kn, 1.)
             return S
         S = score(X, g, yg); inp = [set(ph[g][yg == p]) for p in kn]; ban = np.array([[ph[i] in s for s in inp] for i in l]); S = np.where(ban, -1, S)
         if ctx: # seen within two hours in another picture
             T = [mi[g][yg == p] for p in kn]; S = S + ctx * np.array([[mi[i] > 0 and np.min(np.abs(t - mi[i])) <= 120 for t in T] for i in l])
+        if pile: # alike faces speak together: same person when more alike than [pile], never two of one photo
+            Q = X[l] @ X[l].T; Q[ph[l][:, None] == ph[l][None]] = -1; np.fill_diagonal(Q, 1); M = np.where(Q >= pile, Q, 0) ** 2; S = np.where(ban, -1, (M @ np.where(ban, 0, S)) / M.sum(1, keepdims=True))
         for _ in range(again): # sure ones become examples
-            sc, top = lead(S, .5); sure = sc >= .62
-            if not sure.any(): break
-            S2 = score(X, np.concatenate([g, l[sure]]), np.concatenate([yg, kn[top[sure]]])); S2[sure] = S[sure]; S = np.where(ban, -1, S2)
-        sc, top = lead(S, .5); sc = sc + ln * np.clip(d["slen"][J][l, 0] - 10.8, -3, 0); tr = w[l]; out.append((name, sc, kn[top] == tr, np.isin(tr, kn)))
+            sc, top = lead(S, le); q_ = sc + ln * np.clip(lenq[J][l] - 10.8, -3, 0) >= sure
+            if not q_.any(): break
+            S2 = score(X, np.concatenate([g, l[q_]]), np.concatenate([yg, kn[top[q_]]])); S2[q_] = S[q_]; S = np.where(ban, -1, S2)
+        sc, top = lead(S, le); sc = sc + ln * np.clip(lenq[J][l] - 10.8, -3, 0); tr = w[l]; out.append((name, sc, kn[top] == tr, np.isin(tr, kn)))
     return out
 def report(tag, o):
     sc = np.concatenate([x[1] for x in o]); ok = np.concatenate([x[2] for x in o]); kn = np.concatenate([x[3] for x in o]); nm = np.concatenate([[x[0]] * len(x[1]) for x in o]); s = []
@@ -79,12 +83,14 @@ def report(tag, o):
     r1 = np.mean(ok[kn]) * 100; print("%-44s best guess right %.1f%% | %s" % (tag, r1, " || ".join(s)), flush=True)
 print("== albums: named(wrong) of the unclear faces, one bar for all")
 for f in next(iter(FE.values())): report(f, run(f))
-for f in ("SFace (now)", "both points+mirror", "Aura points+mirror"):
-    print("== learning, with", f)
-    for m in (3, 5, 10, 20, 400): report("%d clear faces each, now" % m, run(f, m))
-    for lam in (10., 100., 400.): report("white %g" % lam, run(f, how="white", lam=lam))
-    for mx in (.3, .5, .8): report("ridge mix %g" % mx, run(f, how="ridge", mix=mx))
-    report("white 100 + ridge .5", run(f, how="white+ridge", lam=100.)); report("ridge .5, 10 each", run(f, 10, "ridge")); report("white 100, 10 each", run(f, 10, "white", 100.))
-    for c in (.03, .06, .1): report("same hours +%g" % c, run(f, ctx=c))
-    for a in (1, 3): report("sure ones become examples x%d" % a, run(f, again=a))
-    for g in (-.02, .02, .04): report("clarity %g" % g, run(f, ln=g))
+B = "pmean mirror"; J_ = "pmean moved, mirror"
+for f in (B, J_):
+    print("== with", f)
+    for c in (-.01, -.02, -.03, -.04, -.06): report("clarity %g" % c, run(f, ln=c))
+    for lam in (400., 1000.): report("white %g" % lam, run(f, how="white", lam=lam)); report("white %g, clarity -.03" % lam, run(f, how="white", lam=lam, ln=-.03))
+    for le in (.2, .35, .7, 1.): report("lead %g, clarity -.03" % le, run(f, ln=-.03, le=le))
+    for p, m in ((.05, 3), (.05, 2), (.03, 5), (.2, 3), (.1, 5)): report("closest %g least %d, clarity -.03" % (p, m), run(f, ln=-.03, part=p, least=m))
+    for p in (.45, .55, .65): report("alike speak together %g, clarity -.03" % p, run(f, ln=-.03, pile=p))
+    for a, q in ((1, .55), (1, .62), (1, .7), (3, .55), (3, .62), (6, .55)): report("examples x%d from %g, clarity -.03" % (a, q), run(f, ln=-.03, again=a, sure=q))
+    report("all: white 400, x3 .6, clarity -.03", run(f, how="white", lam=400., ln=-.03, again=3, sure=.6)); report("all: white 1000, x3 .6, together .55", run(f, how="white", lam=1000., ln=-.03, again=3, sure=.6, pile=.55)); report("all but white: x3 .6, together .55", run(f, ln=-.03, again=3, sure=.6, pile=.55)); report("x3 .6, hours +.03", run(f, ln=-.03, again=3, sure=.6, ctx=.03))
+    for m in (5, 10, 20): report("%d each: now" % m, run(f, m, ln=-.03)); report("%d each: x3 .6" % m, run(f, m, ln=-.03, again=3, sure=.6))

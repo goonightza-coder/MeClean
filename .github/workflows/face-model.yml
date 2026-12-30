@@ -21,7 +21,6 @@ jobs:
       - if: steps.c.outputs.cache-hit != 'true'
         run: |
           pip install -q -r tools/face/requirements.txt 2>&1 | tail -2; mkdir -p /tmp/npz /tmp/m /tmp/set; cp app/src/main/assets/face_*.tflite /tmp/m/
-          curl -sSL -o /tmp/m/glintr100.onnx https://huggingface.co/fal/AuraFace-v1/resolve/main/glintr100.onnx; ls -la /tmp/m; sha256sum /tmp/m/glintr100.onnx
           R=$PWD; cd /tmp/set
           case ${{ matrix.set }} in
             fgnet) curl -sSL -o f.zip https://yanweifu.github.io/FG_NET_data/FGNET.zip && mkdir fgnet && unzip -qo f.zip -d fgnet;;

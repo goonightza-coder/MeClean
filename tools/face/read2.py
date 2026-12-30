@@ -1,34 +1,36 @@
-"""read2.py <set> <models> <src> <out.npz>: every face of a picture set, read by SFace and AuraFace, as found
-and with the five points looked up again on an enlarged cut-out, each also mirrored. For measuring only."""
+"""read2.py <set> <models> <src> <out.npz>: every face of a picture set, read by SFace, as found
+and with the five points looked up again on enlarged cut-outs, also mirrored and slightly moved. For measuring only.
+(AuraFace, Apache-2.0, was measured the same way: 47 % of the unclear faces named at 1 % wrong, SFace 55 %.)"""
 import glob, os, re, sys, time
-import numpy as np, cv2, onnxruntime as ort
+import numpy as np, cv2
 from PIL import Image, ImageOps
 from facelib import Finder, REF, similarity, norm, frontal, decode
 which, models, src, out = sys.argv[1:5]
-F = Finder(models); so = ort.SessionOptions(); so.intra_op_num_threads = 4
-aura = ort.InferenceSession(models + "/glintr100.onnx", so, providers=["CPUExecutionProvider"]); an = aura.get_inputs()[0].name
-def crop(im, pts):
-    m = similarity(pts, REF); k = np.hypot(m[0, 0], m[1, 0]); n = 1; s = im
+F = Finder(models)
+def crop(im, pts, ref=REF):
+    m = similarity(pts, ref); k = np.hypot(m[0, 0], m[1, 0]); n = 1; s = im
     while k * n < 0.5: n *= 2
     if n > 1: s = cv2.resize(im, (max(1, im.shape[1] // n), max(1, im.shape[0] // n)), interpolation=cv2.INTER_AREA); m = m.copy(); m[:, :2] *= n
     return cv2.warpAffine(s, m, (112, 112), flags=cv2.INTER_LINEAR)[:, :, ::-1]
-def refine(im, f):
-    """The face alone, 220 pixels wide in the detector's view."""
-    s = 220 / max(f["w"], f["h"]); v = 640 / s; x = f["x"] + f["w"] / 2 - v / 2; y = f["y"] + f["h"] / 2 - v / 2
+def refine(im, f, wide=220):
+    """The face alone, [wide] pixels wide in the detector's view."""
+    s = wide / max(f["w"], f["h"]); v = 640 / s; x = f["x"] + f["w"] / 2 - v / 2; y = f["y"] + f["h"] / 2 - v / 2
     c = cv2.warpAffine(im, np.array([[s, 0, -x * s], [0, s, -y * s]], np.float32), (640, 640), flags=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
     best = None
     for q in decode(F.yn(c), 0.4):
         cx, cy = q[1] + q[3] / 2, q[2] + q[4] / 2
-        if abs(cx - 320) < 70 and abs(cy - 320) < 70 and 120 < max(q[3], q[4]) < 380 and (best is None or q[0] > best[0]): best = q
+        if abs(cx - 320) < wide * .35 and abs(cy - 320) < wide * .35 and wide * .55 < max(q[3], q[4]) < wide * 1.7 and (best is None or q[0] > best[0]): best = q
     return None if best is None else best[5] / s + np.array([x, y], np.float32)
-def aread(x): v = aura.run(None, {an: ((x.astype(np.float32) - 127.5) / 127.5).transpose(0, 3, 1, 2)})[0]; return v
-rows = []; t = [0, 0]
+JIT = [(1.04, 0, 0), (.96, 0, 0), (1, 2, 0), (1, -2, 0), (1, 0, 2), (1, 0, -2)]
+rows = []
+VAR = ["now", "p140", "p220", "p320", "pmean", "pmean2"]
 def add(im, f, who, photo, minute, bad):
-    p2 = refine(im, f); a = crop(im, f["pts"]); b = crop(im, p2) if p2 is not None else a; im4 = np.stack([a, a[:, ::-1], b, b[:, ::-1]])
-    T = time.time(); A = aread(im4); t[0] += time.time() - T; t[1] += 4
-    S = np.stack([F.sf(q)[0].reshape(-1) for q in im4])
-    rows.append(dict(who=who, photo=photo, minute=minute, bad=bad, clear=f["clear"], front=f["front"], score=f["score"], size=min(f["w"], f["h"]), moved=0 if p2 is None else float(np.abs(p2 - f["pts"]).mean() / f["w"]), found2=p2 is not None,
-        slen=np.linalg.norm(S, axis=1), alen=np.linalg.norm(A, axis=1), s=S / np.linalg.norm(S, axis=1, keepdims=True), a=A / np.linalg.norm(A, axis=1, keepdims=True)))
+    P = {w: refine(im, f, w) for w in (140, 220, 320)}; got = [p for p in P.values() if p is not None]; base = f["pts"]
+    mean = np.mean(got, 0) if got else base; both = np.mean(got + [base], 0)
+    pts = [base] + [P[w] if P[w] is not None else base for w in (140, 220, 320)] + [mean, both]
+    C = [crop(im, p) for p in pts]; J = [crop(im, mean, (REF - 56) * k + 56 + np.array([dx, dy], np.float32)) for k, dx, dy in JIT]
+    E = np.stack([F.sf(q)[0].reshape(-1) for c in C for q in (c, c[:, ::-1])] + [F.sf(q)[0].reshape(-1) for c in J for q in (c, c[:, ::-1])]); L = np.linalg.norm(E, axis=1)
+    rows.append(dict(who=who, photo=photo, minute=minute, bad=bad, clear=f["clear"], front=f["front"], front2=frontal(mean), score=f["score"], size=min(f["w"], f["h"]), seen=len(got), len=L, e=(E / L[:, None]).astype(np.float16)))
 def load(f, side=2048):
     im = ImageOps.exif_transpose(Image.open(f)).convert("RGB"); im.thumbnail((side, side)); return np.asarray(im)[:, :, ::-1].copy()
 def spoil(im, r):
@@ -68,4 +70,4 @@ else:
         if not fs: continue
         c = np.array([im.shape[1], im.shape[0]]) / 2; add(im, max(fs, key=lambda q: q["w"] * q["h"] / (1 + np.hypot(*(np.array([q["x"] + q["w"] / 2, q["y"] + q["h"] / 2]) - c)) / q["w"])), who, ph, int(rng.integers(1, 3000)) * 1440, sp)
 np.savez_compressed(out, **{k: np.array([r[k] for r in rows]) for k in rows[0]})
-print(which, "faces", len(rows), "people", len({r["who"] for r in rows}), "clear %.0f%%" % (100 * np.mean([r["clear"] for r in rows])), "AuraFace %.0f ms a face" % (1000 * t[0] / t[1]), "points moved by %.3f of the width" % np.mean([r["moved"] for r in rows]))
+print(which, "faces", len(rows), "people", len({r["who"] for r in rows}), "clear %.0f%%" % (100 * np.mean([r["clear"] for r in rows])), "points found again %.0f%%" % (100 * np.mean([r["seen"] > 0 for r in rows])))
