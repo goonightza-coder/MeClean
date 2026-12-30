@@ -1,0 +1,31 @@
+name: Photo model
+on:
+  push:
+    branches: [photo-model]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - run: |
+          nproc; free -g | head -2; lscpu | grep -E "Model name|avx512_vnni" | cut -c1-120
+          for u in \
+           https://dl.fbaipublicfiles.com/sscd-copy-detection/sscd_disc_mixup.torchscript.pt \
+           https://dl.fbaipublicfiles.com/sscd-copy-detection/sscd_disc_large.torchscript.pt \
+           https://huggingface.co/m3/sscd-copy-detection/resolve/main/model.safetensors \
+           https://github.com/lyakaap/ISC21-Descriptor-Track-1st/releases/download/v1.0.1/isc_ft_v107.pth.tar \
+           ftp://ftp.inrialpes.fr/pub/lear/douze/data/jpg1.tar.gz \
+           http://pascal.inrialpes.fr/data/holidays/jpg1.tar.gz \
+           https://pascal.inrialpes.fr/data/holidays/jpg1.tar.gz \
+           http://thoth.inrialpes.fr/~jegou/data.php \
+           https://dl.fbaipublicfiles.com/vissl/datasets/copydays_original.tar.gz \
+           https://dl.fbaipublicfiles.com/vissl/datasets/copydays_strong.tar.gz \
+           http://images.cocodataset.org/zips/val2017.zip \
+           http://chenlab.ece.cornell.edu/people/Andy/GallagherDataset.html ; do
+            echo "$(curl -sIL -m 25 -o /dev/null -w '%{http_code} %{size_download} %header{content-length}' "$u") rc=$? $u"; done
+          curl -s https://huggingface.co/api/models/chadloder/sscd-onnx/tree/main?recursive=true | head -c 2500; echo
+          curl -s https://huggingface.co/api/models/m3/sscd-copy-detection/tree/main | head -c 1500; echo
+          curl -s "https://huggingface.co/api/datasets?search=holidays&limit=20" | grep -o '"id":"[^"]*"' | head -20
+          curl -s "https://huggingface.co/api/datasets?search=copydays&limit=20" | grep -o '"id":"[^"]*"' | head -20
