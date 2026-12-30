@@ -10,17 +10,21 @@ import kotlin.math.sqrt
  * this size single digits can be told apart. Pure Kotlin, measured with tools/photo.
  *
  * Every block with writing must look the same. Measured on made-up transfer slips: the same slip saved
- * again (JPEG 45..85, 720 to 1600 pixels, filters) at least 0.90 everywhere, one digit of the amount
- * changed at most 0.83 somewhere. A 320 pixel copy cannot be told from another slip and counts as different.
+ * again (JPEG 45..85, filters) nearly always at least 0.88 everywhere, one digit changed at most 0.86
+ * somewhere, also small, grey or on a dark page (156 pairs, none missed). Small copies cannot be told
+ * from another slip for sure and count as different.
  */
 internal object TextCompare {
-    /** Long side of the pictures given to [different]. */
-    const val SIDE = 1280
+    /** Pixels of the pictures given to [different], whatever their shape. */
+    const val PIXELS = 2_400_000
+
+    /** Longer pages (scrolling screenshots) would be too small to read. */
+    private const val LONGEST = 2.5
     private const val BLOCK = 12
     private const val MOVE = 2
     private const val CONTRAST = 300.0
     private const val NOISE = 8.0
-    private const val SAME = 0.85
+    private const val SAME = 0.88
 
     /** Sharpness to compare at. */
     fun prepare(g: CopyMatch.Gray): CopyMatch.Gray = CopyMatch.blur(CopyMatch.blur(CopyMatch.blur(g)))
@@ -50,9 +54,10 @@ internal object TextCompare {
         return worst
     }
 
-    /** True when some writing differs, or the pictures do not have the same shape. */
+    /** True when some writing differs or cannot be compared (another shape, too long). */
     fun different(a: CopyMatch.Gray, b: CopyMatch.Gray): Boolean =
-        abs(a.w - b.w) > max(4, a.w / 100) || abs(a.h - b.h) > max(4, a.h / 100) || worst(a, b) < SAME
+        abs(a.w - b.w) > max(4, a.w / 100) || abs(a.h - b.h) > max(4, a.h / 100) ||
+            max(a.w, a.h) > LONGEST * min(a.w, a.h) || worst(a, b) < SAME
 
     private val ORDER = (-MOVE..MOVE).flatMap { y -> (-MOVE..MOVE).map { x -> intArrayOf(x, y) } }.sortedBy { abs(it[0]) + abs(it[1]) }
 

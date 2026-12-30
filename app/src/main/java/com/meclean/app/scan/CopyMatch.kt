@@ -86,6 +86,13 @@ object CopyMatch {
     fun isCopy(m: Match): Boolean =
         m.inliers >= 12 && m.spots >= 8 && m.blocks >= 10 && m.wobble <= 0.35f && m.agree >= 0.5f && m.overlap >= 0.75f && m.plain < 0.35f
 
+    /** A slip, chat or document as a whole: two of them never pass [isCopy], so they need not be compared. */
+    fun isPage(p: Points): Boolean {
+        val n = IntArray(258)
+        for (v in p.luma) n[(v.toInt() and 0xFF) + 1]++
+        return common(n) >= 0.55f
+    }
+
     // ---------------------------------------------------------------- describe
 
     private class Pattern {

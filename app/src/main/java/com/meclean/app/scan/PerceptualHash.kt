@@ -168,31 +168,35 @@ object PerceptualHash {
         }
     }
 
-    /** Decodes [uri] so that its long side is at least [side] when the file is that big (at most twice that), over grey. */
-    private fun decodeLong(resolver: ContentResolver, uri: Uri, side: Int): Bitmap? {
+    /** Decodes [uri] so that its long side is at least [side] (of its width and height) when the file is that big (at most twice that), over grey. */
+    private fun decodeLong(resolver: ContentResolver, uri: Uri, side: (Int, Int) -> Int): Bitmap? {
         val bounds = BitmapFactory.Options()
         bounds.inJustDecodeBounds = true
         val boundsStream = resolver.openInputStream(uri) ?: return null
         boundsStream.use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth < MIN_DECODE_SIDE || bounds.outHeight < MIN_DECODE_SIDE) return null
         val opts = BitmapFactory.Options()
-        opts.inSampleSize = sampleSizeForLongSide(bounds.outWidth, bounds.outHeight, side)
+        opts.inSampleSize = sampleSizeForLongSide(bounds.outWidth, bounds.outHeight, max(1, side(bounds.outWidth, bounds.outHeight)))
         opts.inPreferredConfig = Bitmap.Config.ARGB_8888
         return resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
     }
 
-    /**
-     * Luma picture with its long side at [side]; a smaller file keeps its size unless [grow].
-     * Null when it cannot be decoded.
-     */
-    fun grayLong(resolver: ContentResolver, uri: Uri, side: Int, grow: Boolean = false): CopyMatch.Gray? {
+    /** Luma picture with its long side at [side]; a smaller file keeps its size. Null when it cannot be decoded. */
+    fun grayLong(resolver: ContentResolver, uri: Uri, side: Int): CopyMatch.Gray? =
+        gray(resolver, uri, { _, _ -> side }) { w, h -> min(1f, side.toFloat() / max(w, h)) }
+
+    /** Luma picture of about [pixels] pixels, smaller files enlarged. */
+    fun grayPixels(resolver: ContentResolver, uri: Uri, pixels: Int): CopyMatch.Gray? =
+        gray(resolver, uri, { w, h -> (max(w, h) * sqrt(pixels.toDouble() / (w.toDouble() * h))).toInt() }) { w, h -> sqrt(pixels.toDouble() / (w.toDouble() * h)).toFloat() }
+
+    private fun gray(resolver: ContentResolver, uri: Uri, decode: (Int, Int) -> Int, scale: (Int, Int) -> Float): CopyMatch.Gray? {
         var bitmap: Bitmap? = null
         try {
-            val d = decodeLong(resolver, uri, side) ?: return null
+            val d = decodeLong(resolver, uri, decode) ?: return null
             bitmap = d
-            val long = max(d.width, d.height)
-            val work = if (long < side && !grow || long == side) d else {
-                Bitmap.createScaledBitmap(d, max(1, (d.width.toFloat() * side / long).roundToInt()), max(1, (d.height.toFloat() * side / long).roundToInt()), true)
+            val k = scale(d.width, d.height)
+            val work = if (k == 1f) d else {
+                Bitmap.createScaledBitmap(d, max(1, (d.width * k).roundToInt()), max(1, (d.height * k).roundToInt()), true)
             }
             if (work !== d) {
                 d.recycle()
@@ -217,7 +221,7 @@ object PerceptualHash {
     fun decodeTrimmed(resolver: ContentResolver, uri: Uri, size: Int): Bitmap? {
         var bitmap: Bitmap? = null
         try {
-            var d = decodeLong(resolver, uri, TRIM_DECODE) ?: return null
+            var d = decodeLong(resolver, uri) { _, _ -> TRIM_DECODE } ?: return null
             bitmap = d
             if (d.hasAlpha()) {
                 val flat = Bitmap.createBitmap(d.width, d.height, Bitmap.Config.ARGB_8888)

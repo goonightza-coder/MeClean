@@ -115,6 +115,8 @@ data class ScanProgress(
     val groupsFound: Int = 0,
     val savableBytes: Long = 0L,
     val message: String? = null,
+    /** How far this phase is (0..1) when it has several steps that each count from 0; null = [done] / [total]. */
+    val part: Float? = null,
 )
 
 data class ScanSettings(

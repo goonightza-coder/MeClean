@@ -27,6 +27,8 @@ def slip(amount, seed):
     q = np.random.default_rng(seed).integers(0, 2, (29, 29)) * 255; im.paste(Image.fromarray(q.astype("uint8")).resize((420, 420), 0).convert("RGB"), (330, 1050)); return im
 for k in range(6):
     put(slip(1250 + k, k), f"S{k}_slip", f"S{k}"); put(slip(1750 + k, k), f"S{k}_other_amount", f"S{k}x"); put(edits.jpeg(slip(1250 + k, k), 60), f"S{k}_saved_again", f"S{k}", 80)
+# a collage of two photos, and a group of two shots with a bigger edited copy of one of them
+w = Image.new("RGB", (2400, 900)); w.paste(op(coco[0]).resize((1200, 900)), (0, 0)); w.paste(op(coco[1]).resize((1200, 900)), (1200, 0)); put(w, "K0_collage", "K0")
 # odd files
 Image.new("RGB", (40, 3000), (200, 10, 10)).save(A + "/Photos/odd_thin.png"); Image.new("RGBA", (600, 600), (0, 0, 0, 0)).save(A + "/Photos/odd_clear.png")
 Image.fromarray(np.random.default_rng(1).integers(0, 255, (35, 5000, 3), np.uint8)).save(A + "/Photos/odd_wide.png"); open(A + "/Photos/odd_broken.jpg", "wb").write(open(A + "/Photos/B000.jpg", "rb").read()[:9000])
@@ -80,7 +82,7 @@ def judge(tagname):
     print("   kept in edited groups:", collections.Counter(re.sub(r"^\w\d+_?", "", i["n"]) for g in G if g["kind"] == "EDITED" for i in g["items"] if i["k"]))
 scan("before")
 print(sh(f"adb install -r -g {apk}", 300)); sh(MAIN); time.sleep(5); show("home after the update"); judge("old result after the update")
-scan("new"); print("database version", sh("adb shell \"sqlite3 /data/data/com.meclean.app/databases/meclean_scan_cache.db 'PRAGMA user_version; SELECT COUNT(*), SUM(copy_emb IS NOT NULL), SUM(copy_failed), SUM(p_hash<>0) FROM image_cache; SELECT result, COUNT(*) FROM copy_pairs GROUP BY result;'\""))
+scan("new"); print("database version", sh("adb shell \"sqlite3 /data/data/com.meclean.app/databases/meclean_scan_cache.db 'PRAGMA user_version; SELECT COUNT(*), SUM(copy_emb IS NOT NULL), SUM(copy_failed), SUM(p_hash<>0) FROM image_cache; SELECT note & 15, COUNT(*) FROM copy_pairs GROUP BY note & 15;'\""))
 tap("เลือกทั้งหมด", 3); show("what to pick"); tap("ยกเลิก", 2)
 tap("คล้ายกัน", 2); show("similar only"); tap("เลือกทั้งหมด", 3); show("what to pick, similar only"); tap("^แต่งภาพ", 1); show("edited ticked"); tap("^เลือก ", 3); show("picked with a note")
 tap("ตรวจสอบ", 4); show("one group")

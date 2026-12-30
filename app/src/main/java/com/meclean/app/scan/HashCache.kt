@@ -109,7 +109,7 @@ class HashCache(context: Context) :
     }
 
     private fun createPairs(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE IF NOT EXISTS $PAIRS (a INTEGER NOT NULL, b INTEGER NOT NULL, mark INTEGER NOT NULL, result INTEGER NOT NULL, PRIMARY KEY (a, b))")
+        db.execSQL("CREATE TABLE IF NOT EXISTS $PAIRS (pair INTEGER PRIMARY KEY NOT NULL, mark INTEGER NOT NULL, note INTEGER NOT NULL)")
     }
 
     override fun onDowngrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -284,15 +284,12 @@ class HashCache(context: Context) :
         synchronized(writeLock) { writeBatch(batch) }
     }
 
-    /**
-     * What earlier comparisons of two pictures said: key (the smaller and the bigger media id) -> mark, result.
-     * The mark changes with either file; a result with another mark is void.
-     */
-    fun loadPairs(): Map<Pair<Long, Long>, LongArray> {
-        val out = HashMap<Pair<Long, Long>, LongArray>()
+    /** What earlier comparisons of two pictures said ([PairBook]). */
+    internal fun loadPairs(): PairBook {
+        val out = PairBook()
         try {
-            readableDatabase.rawQuery("SELECT a, b, mark, result FROM $PAIRS", null).use { c ->
-                while (c.moveToNext()) out[c.getLong(0) to c.getLong(1)] = longArrayOf(c.getLong(2), c.getLong(3))
+            readableDatabase.rawQuery("SELECT pair, mark, note FROM $PAIRS", null).use { c ->
+                while (c.moveToNext()) out.add(c.getLong(0), c.getLong(1), c.getLong(2))
             }
         } catch (e: Exception) {
             // compared again
@@ -300,20 +297,19 @@ class HashCache(context: Context) :
         return out
     }
 
-    /** Replaces all stored pairs, so pairs of deleted pictures do not pile up. */
-    fun savePairs(rows: Map<Pair<Long, Long>, LongArray>) {
+    /** Stores [rows]; [only] = everything else is forgotten, so pairs of deleted pictures do not pile up. */
+    internal fun savePairs(rows: PairBook, only: Boolean) {
         try {
             synchronized(writeLock) {
                 val db = writableDatabase
                 db.beginTransaction()
                 try {
-                    db.delete(PAIRS, null, null)
-                    db.compileStatement("INSERT OR REPLACE INTO $PAIRS (a, b, mark, result) VALUES (?, ?, ?, ?)").use { st ->
-                        for ((k, v) in rows) {
-                            st.bindLong(1, k.first)
-                            st.bindLong(2, k.second)
-                            st.bindLong(3, v[0])
-                            st.bindLong(4, v[1])
+                    if (only) db.delete(PAIRS, null, null)
+                    db.compileStatement("INSERT OR REPLACE INTO $PAIRS (pair, mark, note) VALUES (?, ?, ?)").use { st ->
+                        rows.forEach { key, mark, note ->
+                            st.bindLong(1, key)
+                            st.bindLong(2, mark)
+                            st.bindLong(3, note)
                             st.executeInsert()
                         }
                     }
@@ -324,6 +320,8 @@ class HashCache(context: Context) :
             }
         } catch (e: Exception) {
             // cache write failure is never fatal
+        } catch (e: OutOfMemoryError) {
+            // same
         }
     }
 

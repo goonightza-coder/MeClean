@@ -20,6 +20,7 @@ for m, X in E.items():
         np.fill_diagonal(S, -1); top = np.argsort(-S, 1)[:, :6]
         for a in range(len(lib)):
             for b in top[a]: cand.add((min(lib[a], lib[b]), max(lib[a], lib[b])))
+for m in E: print(m, "mirrored copies: least similar 1 / 5 %", np.percentile(posc[m][ed[q] == "mirror"], [1, 5]).round(2))
 print("found per edit at 3 candidates per picture"); 
 T = {m: np.sort((E[m][lib] @ E[m][lib].T)[np.triu_indices(len(lib), 1)])[-3 * len(lib)] for m in E}
 print(" " * 12, *[f"{m[-16:]:>17s}" for m in E])

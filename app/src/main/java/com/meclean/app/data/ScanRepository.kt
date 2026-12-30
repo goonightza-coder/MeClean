@@ -195,8 +195,9 @@ class ScanRepository(private val app: MeCleanApp) {
 
     private fun onCategoryProgress(c: Category, p: ScanProgress, phases: List<ScanPhase>, soFar: List<DuplicateGroup>) {
         val idx = phases.indexOf(p.phase).coerceAtLeast(0)
-        val within = if (p.total > 0) (p.done.toFloat() / p.total).coerceIn(0f, 1f) else 0f
-        val f = ((idx + within) / phases.size).coerceIn(0f, 0.99f)
+        val within = p.part ?: if (p.total > 0) (p.done.toFloat() / p.total).coerceIn(0f, 1f) else 0f
+        val weights = if (phases === IMAGE_PHASES) IMAGE_WEIGHTS else FloatArray(phases.size) { 1f / phases.size }
+        val f = (weights.take(idx).sum() + within.coerceIn(0f, 1f) * weights[idx]).coerceIn(0f, 0.99f)
         updateCat(c) {
             it.copy(
                 fraction = max(it.fraction, f),
@@ -321,6 +322,8 @@ class ScanRepository(private val app: MeCleanApp) {
             ScanPhase.READING_METADATA, ScanPhase.HASHING, ScanPhase.PERCEPTUAL,
             ScanPhase.AI, ScanPhase.BLUR, ScanPhase.GROUPING,
         )
+        /** About how long each one takes the first time; the AI phase is by far the longest. */
+        private val IMAGE_WEIGHTS = floatArrayOf(0.02f, 0.08f, 0.25f, 0.60f, 0.02f, 0.03f)
         private val OTHER_PHASES = listOf(
             ScanPhase.READING_METADATA, ScanPhase.HASHING, ScanPhase.PERCEPTUAL, ScanPhase.GROUPING,
         )

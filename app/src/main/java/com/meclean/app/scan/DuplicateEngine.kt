@@ -64,8 +64,13 @@ class DuplicateEngine(
     private var copyEmbedder: ImageEmbedder? = null
 
     /** What comparing two pictures said, from earlier scans and from this one. */
-    private var knownPairs: Map<Pair<Long, Long>, LongArray> = emptyMap()
-    private val usedPairs = java.util.concurrent.ConcurrentHashMap<Pair<Long, Long>, LongArray>()
+    private var knownPairs = PairBook()
+
+    /** Those of [knownPairs] that were needed again, and the new ones. */
+    private val usedPairs = PairBook()
+
+    /** New ones not stored yet: a scan may take long and be stopped any time. */
+    private val newPairs = PairBook()
 
     override suspend fun scan(settings: ScanSettings, onProgress: (ScanProgress) -> Unit): ScanResult =
         withContext(Dispatchers.Default) {
@@ -93,7 +98,7 @@ class DuplicateEngine(
                 copyEmbedder?.close()
                 copyEmbedder = null
                 // also after a cancelled scan: the comparisons made so far count next time
-                if (usedPairs.isNotEmpty()) cache.savePairs(HashMap(knownPairs).also { it.putAll(usedPairs) })
+                if (newPairs.size > 0) cache.savePairs(newPairs, only = false)
                 try {
                     cache.close() // flushes queued rows so partial work survives cancellation
                 } catch (e: Exception) {
@@ -122,12 +127,14 @@ class DuplicateEngine(
         }
         val n = images.size
         var totalBytes = 0L
+        var copiesDone = false
         for (img in images) totalBytes += img.sizeBytes
         reporter.begin(ScanPhase.READING_METADATA, n, n, null)
         checkActive()
         val entries = withContext(Dispatchers.IO) { cache.loadAll(images) }
         knownPairs = withContext(Dispatchers.IO) { cache.loadPairs() }
         usedPairs.clear()
+        newPairs.clear()
         checkActive()
 
         // ---- b. exact duplicates
@@ -159,7 +166,9 @@ class DuplicateEngine(
             try {
                 val model = newCopyEmbedder().also { copyEmbedder = it }
                 if (model != null && model.isAvailable) {
+                    reporter.span(0f, 0.8f)
                     findCopies(model, images, sigs, raw, inGroup, entries, cache, resolver, copyComparator(settings.keepRules, images), reporter)
+                    copiesDone = true
                     reporter.setGroups(raw.size, raw.sumOf { savableEstimate(images, it.members) })
                 }
             } catch (e: CancellationException) {
@@ -177,6 +186,7 @@ class DuplicateEngine(
         checkActive()
 
         // ---- d. AI
+        reporter.span(0.8f, 1f)
         val emb = embedder
         if (settings.aiEnabled && emb != null && emb.isAvailable) {
             try {
@@ -241,10 +251,9 @@ class DuplicateEngine(
             withContext(Dispatchers.IO) { cache.pruneMissing(ids) }
         }
         // a scan of some folders only, or without AI, must not forget the other pairs
-        val all = HashMap(knownPairs)
-        if (settings.includedBuckets.isEmpty() && settings.aiEnabled) all.clear()
-        all.putAll(usedPairs)
-        withContext(Dispatchers.IO) { cache.savePairs(all) }
+        val whole = settings.includedBuckets.isEmpty() && settings.aiEnabled && copiesDone
+        withContext(Dispatchers.IO) { if (whole) cache.savePairs(usedPairs, only = true) else cache.savePairs(newPairs, only = false) }
+        newPairs.clear()
         usedPairs.clear()
 
         reporter.finishDone(n)
@@ -599,12 +608,24 @@ class DuplicateEngine(
                 val y = images[cb[e]]
                 if (details.differentText(x, y, ck[e])) {
                     accepted[e] = false
-                } else if (details.bothText(x, y) && differentWriting(x, y, ck[e])) {
-                    // one digit of a slip is enough: shown, but never ticked beforehand
+                } else if (details.mayHoldWriting(x) || details.mayHoldWriting(y)) {
                     onlyNearly.add(pairKey(ca[e], cb[e]))
                 }
                 reporter.tick(checked.incrementAndGet())
             }
+            checkActive()
+            // One digit of a slip is enough: such pairs are shown, but never ticked beforehand. All count
+            // as different until the closer look, which needs much memory, says otherwise.
+            val closer = IntList()
+            for (e in 0 until m) if (accepted[e] && pairKey(ca[e], cb[e]) in onlyNearly) closer.add(e)
+            val looked = AtomicInteger(0)
+            reporter.begin(ScanPhase.PERCEPTUAL, closer.size, 0, "Checking details")
+            parallelFor(closer.size, PAGE_WORKERS, Dispatchers.Default) { t ->
+                val e = closer[t]
+                if (!differentWriting(images[ca[e]], images[cb[e]], ck[e])) onlyNearly.remove(pairKey(ca[e], cb[e]))
+                reporter.tick(looked.incrementAndGet())
+            }
+            pageStore.clear()
             checkActive()
 
             val ea = IntList()
@@ -685,6 +706,7 @@ class DuplicateEngine(
         }
         val cands = list.toIntArray()
         if (cands.size < 2) return
+        reporter.span(0f, 0.3f)
         val store = vectors(emb, true, images, cands, entries, cache, resolver, reporter)
         // not needed any more, and big
         emb.close()
@@ -693,20 +715,23 @@ class DuplicateEngine(
         val live = cands.indices.filter { store.has(it) }.toIntArray()
         val count = live.size
         if (count < 2) return
+        reporter.span(0.3f, 0.35f)
         reporter.begin(ScanPhase.AI, count, 0, "Comparing AI features")
         val near = arrayOfNulls<IntArray>(count)
+        // in a very big library everything has more look-alikes by chance
+        val most = if (count > COPY_MANY) COPY_NEAR / 2 else COPY_NEAR
         val compared = AtomicInteger(0)
         val chunk = 16
         parallelFor((count + chunk - 1) / chunk, cpuWorkers, Dispatchers.Default) { c ->
-            val at = IntArray(COPY_NEAR)
-            val how = FloatArray(COPY_NEAR)
+            val at = IntArray(most)
+            val how = FloatArray(most)
             for (t in c * chunk until min(count, (c + 1) * chunk)) {
                 var n = 0
                 for (u in 0 until count) {
                     if (u == t) continue
                     val v = store.cosine(live[t], live[u])
-                    if (v < COPY_MIN_COSINE || (n == COPY_NEAR && v <= how[n - 1])) continue
-                    var k = if (n < COPY_NEAR) n++ else n - 1
+                    if (v < COPY_MIN_COSINE || (n == most && v <= how[n - 1])) continue
+                    var k = if (n < most) n++ else n - 1
                     while (k > 0 && how[k - 1] < v) {
                         how[k] = how[k - 1]
                         at[k] = at[k - 1]
@@ -752,6 +777,7 @@ class DuplicateEngine(
         val pairs = links.sortedBy { max(turn[(it ushr 32).toInt()], turn[it.toInt()]) }
 
         // -- the exact comparison
+        reporter.span(0.35f, 0.8f)
         reporter.begin(ScanPhase.AI, pairs.size, 0, "Checking details")
         val good = BooleanArray(pairs.size)
         val checked = AtomicInteger(0)
@@ -759,10 +785,12 @@ class DuplicateEngine(
             val a = cands[live[(pairs[t] ushr 32).toInt()]]
             val b = cands[live[pairs[t].toInt()]]
             try {
-                good[t] = isCopy(images[a], images[b])
+                val cosine = store.cosine(live[(pairs[t] ushr 32).toInt()], live[pairs[t].toInt()])
+                good[t] = isCopy(images[a], images[b], cosine >= MIRROR_MIN_COSINE)
             } finally {
                 reporter.tick(checked.incrementAndGet())
             }
+            storeSome(cache)
         }
         checkActive()
 
@@ -775,25 +803,36 @@ class DuplicateEngine(
         }
         val taken = HashSet<Int>()
         val gone = HashSet<RawGroup>()
+        val made = ArrayList<RawGroup>()
         for (centre in copiesOf.keys.sortedWith(order)) {
+            ScanPause.await()
+            checkActive()
             if (centre in taken) continue
             val members = IntList()
-            var joined = 0
+            // those that fill only a part of the centre: crops of it, or the photos of a collage
+            val parts = ArrayList<Int>()
             for (x in copiesOf.getValue(centre).sortedWith(order)) {
-                if (x in taken) continue
+                // a better one that could not be the centre of this group must not come in by the back door
+                if (x in taken || order.compare(x, centre) < 0) continue
+                val view = view(images[centre], images[x])
+                // the centre shows it much smaller than it is: removing it would lose detail
+                if (view.size < MIN_VIEW) continue
+                if (view.cover < WHOLE) {
+                    if (parts.any { !isCopy(images[it], images[x], false) }) continue
+                }
                 val g = groupOf[x]
+                // the others of that group were only compared with x, not with the centre
+                if (g != null && g.kind != MatchKind.EXACT && g.members.any { it != x && !isCopy(images[centre], images[it], false) }) continue
+                if (view.cover < WHOLE) parts.add(x)
                 if (g != null) {
-                    // the others of that group were only compared with x, not with the centre
-                    if (g.kind != MatchKind.EXACT && g.members.any { it != x && !isCopy(images[centre], images[it]) }) continue
                     for (m in g.members) members.add(m)
                     gone.add(g)
                 } else {
                     members.add(x)
                 }
                 taken.add(x)
-                joined++
             }
-            if (joined == 0) continue
+            if (members.size == 0) continue
             taken.add(centre)
             val own = groupOf[centre]
             if (own != null) {
@@ -802,41 +841,93 @@ class DuplicateEngine(
             } else {
                 members.add(centre)
             }
-            val all = members.toArray()
-            for (m in all) inGroup[m] = true
-            raw.add(RawGroup(MatchKind.EDITED, 100, all))
-            checkActive()
+            made.add(RawGroup(MatchKind.EDITED, 100, members.toArray()))
         }
+        // all at once: nothing may fail halfway and leave a picture in two groups
         raw.removeAll { it in gone }
+        raw.addAll(made)
+        for (r in made) for (m in r.members) inGroup[m] = true
     }
 
-    /** [CopyMatch] for two pictures; remembered until one of the files changes. */
-    private fun isCopy(a: MediaImage, b: MediaImage): Boolean = remembered(a, b, PAIR_COPY) {
-        val pa = pointStore.get(a, false) ?: return@remembered false
-        val pb = pointStore.get(b, false) ?: return@remembered false
-        val m = CopyMatch.match(pa, pb) { pointStore.get(a, true) ?: pa }
-        m != null && CopyMatch.isCopy(m)
+    /** How [other] is seen in [centre]: [size] = 1 with as many pixels as it has itself, [cover] = the part of the bigger picture both share. */
+    private class View(val size: Float, val cover: Float)
+
+    private fun view(centre: MediaImage, other: MediaImage): View {
+        val note = note(centre, other)
+        val scale = ((note ushr SCALE_AT) and 0xFFFF) / 1000f // of the picture with the smaller id in the other one, both at most SIDE long
+        val cover = ((note ushr COVER_AT) and 0xFF) / 255f
+        fun long(m: MediaImage) = max(m.width, m.height).toFloat()
+        if (scale <= 0f || long(centre) <= 0f || long(other) <= 0f) return View(1f, cover)
+        fun shrink(m: MediaImage) = min(1f, CopyMatch.SIDE / long(m))
+        val inCentre = if (other.id < centre.id) scale else 1f / scale
+        return View(inCentre * shrink(other) / shrink(centre), cover)
     }
 
-    /** [TextCompare] for two slips, chats, documents. [k] turns [a] into the orientation of [b]. */
-    private fun differentWriting(a: MediaImage, b: MediaImage, k: Int): Boolean = remembered(a, b, PAIR_WRITING) {
-        val pa = pageStore.get(a) ?: return@remembered false
-        val pb = pageStore.get(b) ?: return@remembered false
-        TextCompare.different(TextCompare.prepare(PerceptualHash.transform(pa, k)), TextCompare.prepare(pb))
-    }
-
-    /** [what] = [PAIR_COPY] or [PAIR_WRITING]: the bit that says it was asked, the next one holds the answer. */
-    private inline fun remembered(a: MediaImage, b: MediaImage, what: Long, ask: () -> Boolean): Boolean {
+    /** [CopyMatch] for two pictures; remembered until one of the files changes. [mirror] = also try it mirrored. */
+    private fun isCopy(a: MediaImage, b: MediaImage, mirror: Boolean): Boolean {
         val x = if (a.id < b.id) a else b
         val y = if (a.id < b.id) b else a
-        val key = x.id to y.id
+        val old = note(x, y)
+        if (old and PAIR_COPY != 0L) return old and (PAIR_COPY shl 1) != 0L
+        // unreadable now, maybe only for lack of memory: not remembered
+        val px = pointStore.get(x, false) ?: return false
+        val py = pointStore.get(y, false) ?: return false
+        val m = if (CopyMatch.isPage(px) && CopyMatch.isPage(py)) null else CopyMatch.match(px, py, if (mirror) ({ pointStore.get(x, true) ?: px }) else null)
+        val yes = m != null && CopyMatch.isCopy(m)
+        var note = PAIR_COPY
+        if (m != null && yes) {
+            note = note or (PAIR_COPY shl 1) or ((m.scale * 1000).toLong().coerceIn(1, 0xFFFF) shl SCALE_AT) or ((m.cover * 255).toLong().coerceIn(0, 255) shl COVER_AT)
+        }
+        remember(x, y, note)
+        return yes
+    }
+
+    /** [TextCompare] for two slips, chats, documents. [k] turns [a] into the orientation of [b]. What cannot be read counts as different. */
+    private fun differentWriting(a: MediaImage, b: MediaImage, k: Int): Boolean {
+        val old = note(a, b)
+        if (old and PAIR_WRITING != 0L) return old and (PAIR_WRITING shl 1) != 0L
+        val pa = pageStore.get(a) ?: return true
+        val pb = pageStore.get(b) ?: return true
+        val yes = TextCompare.different(TextCompare.prepare(PerceptualHash.transform(pa, k)), TextCompare.prepare(pb))
+        remember(a, b, PAIR_WRITING or (if (yes) PAIR_WRITING shl 1 else 0L))
+        return yes
+    }
+
+    private fun mark(a: MediaImage, b: MediaImage): Long {
+        val x = if (a.id < b.id) a else b
+        val y = if (a.id < b.id) b else a
         var mark = PAIR_VERSION
         for (v in longArrayOf(x.sizeBytes, x.dateModifiedSec, y.sizeBytes, y.dateModifiedSec)) mark = mark * 1_000_003L + v
-        val old = (usedPairs[key] ?: knownPairs[key])?.takeIf { it[0] == mark }?.get(1) ?: 0L
-        val answer = if (old and what != 0L) old and (what shl 1) != 0L else ask()
-        val bits = what or (if (answer) what shl 1 else 0L)
-        usedPairs.merge(key, longArrayOf(mark, old or bits)) { p, q -> longArrayOf(mark, if (p[0] == mark) p[1] or q[1] else q[1]) }
-        return answer
+        return mark
+    }
+
+    private fun note(a: MediaImage, b: MediaImage): Long {
+        val key = PairBook.key(a.id, b.id)
+        if (key == 0L) return 0L
+        val mark = mark(a, b)
+        val used = usedPairs.get(key, mark)
+        if (used != 0L) return used
+        val old = knownPairs.get(key, mark)
+        if (old != 0L) usedPairs.add(key, mark, old)
+        return old
+    }
+
+    private fun remember(a: MediaImage, b: MediaImage, note: Long) {
+        val key = PairBook.key(a.id, b.id)
+        if (key == 0L) return
+        val mark = mark(a, b)
+        val all = note or note(a, b)
+        usedPairs.add(key, mark, all)
+        synchronized(newPairs) { newPairs.add(key, mark, all) }
+    }
+
+    private fun storeSome(cache: HashCache) {
+        if (newPairs.size < PAIRS_AT_ONCE) return
+        synchronized(newPairs) {
+            if (newPairs.size < PAIRS_AT_ONCE) return
+            cache.savePairs(newPairs, only = false)
+            newPairs.clear()
+        }
     }
 
     /** Vector of every picture of [cands] (slot = position there), from the cache or computed. [copy] = by the copy model. */
@@ -1024,7 +1115,7 @@ class DuplicateEngine(
         val details = detailStore
         val checked = AtomicInteger(0)
         reporter.begin(ScanPhase.AI, ea.size, 0, "Checking details")
-        parallelFor(ea.size, cpuWorkers, Dispatchers.Default) { t ->
+        parallelFor(ea.size, PAGE_WORKERS, Dispatchers.Default) { t ->
             val x = images[ea[t]]
             val y = images[eb[t]]
             okEdge[t] = !details.differentText(x, y, 0) && !(details.bothText(x, y) && differentWriting(x, y, 0))
@@ -1409,6 +1500,7 @@ class DuplicateEngine(
     private class DetailStore(private val context: Context) {
         private val lock = Any()
         private val slotOf = HashMap<Long, Int>() // NOT_TEXT = photo or unreadable
+        private val writing = HashSet<Long>()
         private var slots = 0
         private var file: java.io.File? = null
         private var raf: java.io.RandomAccessFile? = null
@@ -1426,6 +1518,7 @@ class DuplicateEngine(
             }
             val g = PerceptualHash.detailGrid(context.contentResolver, Uri.parse(img.uri))
             synchronized(lock) {
+                if (g != null && DetailCompare.mayHoldWriting(g)) writing.add(img.id)
                 if (g == null || !DetailCompare.isTextLike(g)) {
                     slotOf[img.id] = NOT_TEXT
                     return null
@@ -1464,6 +1557,8 @@ class DuplicateEngine(
             null // storage full: this one is decoded again when needed
         }
 
+        fun mayHoldWriting(img: MediaImage): Boolean = grid(img) != null || synchronized(lock) { img.id in writing }
+
         /** Both are slips, chats, documents, ...: pictures with writing on a plain background. */
         fun bothText(a: MediaImage, b: MediaImage): Boolean = grid(a) != null && grid(b) != null
 
@@ -1486,6 +1581,7 @@ class DuplicateEngine(
                 file = null
                 recent.clear()
                 slotOf.clear()
+                writing.clear()
                 slots = 0
             }
         }
@@ -1506,7 +1602,7 @@ class DuplicateEngine(
 
         fun get(img: MediaImage): CopyMatch.Gray? {
             val p = synchronized(recent) { recent[img.id] } ?: run {
-                val g = PerceptualHash.grayLong(context.contentResolver, Uri.parse(img.uri), TextCompare.SIDE, grow = true) ?: return null
+                val g = PerceptualHash.grayPixels(context.contentResolver, Uri.parse(img.uri), TextCompare.PIXELS) ?: return null
                 Page(g.w, g.h, ByteArray(g.px.size) { g.px[it].toInt().toByte() }).also { synchronized(recent) { recent[img.id] = it } }
             }
             return CopyMatch.Gray(p.w, p.h, FloatArray(p.px.size) { (p.px[it].toInt() and 0xFF).toFloat() })
@@ -1626,6 +1722,8 @@ class DuplicateEngine(
         private var phase = ScanPhase.IDLE
         private var total = 0
         private var message: String? = null
+        private var from = 0f
+        private var to = 1f
         private var groupsFound = 0
         private var savable = 0L
         private var lastDone = 0
@@ -1638,6 +1736,12 @@ class DuplicateEngine(
                 this.message = message
                 deliverLocked(done)
             }
+        }
+
+        /** The next steps fill this part of the AI phase. */
+        fun span(from: Float, to: Float) = synchronized(lock) {
+            this.from = from
+            this.to = to
         }
 
         fun setGroups(found: Int, savableBytes: Long) {
@@ -1688,6 +1792,7 @@ class DuplicateEngine(
                 groupsFound = groupsFound,
                 savableBytes = savable,
                 message = message,
+                part = if (phase == ScanPhase.AI) from + (to - from) * (if (total > 0) shownDone.toFloat() / total else 0f) else null,
             )
             try {
                 sink(progress)
@@ -1714,11 +1819,25 @@ class DuplicateEngine(
         private const val AI_DECODE_WORKERS = 3
         private const val GRAY_LRU_CAPACITY = 2048
         private const val DETAIL_IN_MEMORY = 1024
-        private const val PAGES_IN_MEMORY = 24
+        private const val PAGES_IN_MEMORY = 10
+        private const val PAGE_WORKERS = 2 // each needs about 50 MB
 
         /** The copy model proposes this many pictures at most for each one, from this cosine on (tools/photo). */
         private const val COPY_NEAR = 10
         private const val COPY_MIN_COSINE = 0.20f
+
+        /** Above this many pictures only half as many are proposed. */
+        private const val COPY_MANY = 10_000
+
+        /** A mirrored copy is at least this similar to the model. */
+        private const val MIRROR_MIN_COSINE = 0.40f
+
+        /** Copies the kept picture shows with less than this part of their own width stay out of its group. */
+        private const val MIN_VIEW = 0.7f
+        private const val WHOLE = 0.6f
+        private const val PAIRS_AT_ONCE = 2000
+        private const val SCALE_AT = 8
+        private const val COVER_AT = 24
 
         private const val PAIR_COPY = 1L
         private const val PAIR_WRITING = 4L

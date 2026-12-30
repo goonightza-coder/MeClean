@@ -16,6 +16,7 @@ internal object DetailCompare {
     private const val TEXTURE_VAR = 36.0
     private const val MIN_BACKGROUND_SHARE = 0.35
     private const val MIN_TEXTURED = 4
+    private const val GRADIENT = 30
     private const val MIN_BLOCK_SIM = 0.5
     private const val MAX_DIFF_SHARE = 0.04
 
@@ -28,6 +29,24 @@ internal object DetailCompare {
         for (v in 1..256) {
             val c = h[v - 1] + h[v] + h[v + 1]
             if (c > best) best = c
+        }
+        return best >= N * N * MIN_BACKGROUND_SHARE
+    }
+
+    /**
+     * There may be writing on it that matters: like [isTextLike], but the background may also be a soft
+     * gradient. Also true for photos with much sky; those are only looked at more closely.
+     */
+    fun mayHoldWriting(g: ByteArray): Boolean {
+        if (g.size < N * N) return false
+        val h = IntArray(256)
+        for (i in 0 until N * N) h[g[i].toInt() and 0xFF]++
+        var n = 0
+        var best = 0
+        for (v in 0..255) {
+            n += h[v]
+            if (v >= GRADIENT) n -= h[v - GRADIENT]
+            if (n > best) best = n
         }
         return best >= N * N * MIN_BACKGROUND_SHARE
     }

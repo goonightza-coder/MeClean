@@ -121,6 +121,8 @@ class ResultStore(private val context: Context) {
                 if (remaining.isEmpty()) continue
                 val single = g.kind == MatchKind.BLURRY || g.kind == MatchKind.EMPTY || g.kind == MatchKind.HIDDEN_ONLY
                 if (!single && remaining.size < 2) continue
+                // the others were only compared with the one that is gone, not with each other
+                if (g.kind == MatchKind.EDITED && remaining.none { it.recommendedKeep }) continue
                 val fixed = if (!single && remaining.none { it.recommendedKeep }) {
                     remaining.mapIndexed { i, item -> item.copy(recommendedKeep = i == 0) }
                 } else remaining
