@@ -1,7 +1,7 @@
 name: Photo model
 on:
   push:
-    branches: [none]
+    branches: [photo-model]
 permissions:
   contents: read
 jobs:
