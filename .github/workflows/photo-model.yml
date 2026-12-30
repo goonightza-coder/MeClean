@@ -14,7 +14,7 @@ jobs:
         id: set
         with: {path: /tmp/set, key: "photos-${{ hashFiles('tools/photo/build.py', 'tools/photo/edits.py') }}"}
       - if: steps.set.outputs.cache-hit != 'true'
-        run: sudo apt-get install -yq fonts-dejavu-core > /dev/null; pip install -q pillow numpy datasets && python tools/photo/build.py /tmp/set
+        run: sudo apt-get install -yq fonts-dejavu-core > /dev/null; pip install -q pillow numpy && python tools/photo/build.py /tmp/set
   embed:
     needs: photos
     runs-on: ubuntu-latest

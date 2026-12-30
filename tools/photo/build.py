@@ -31,17 +31,12 @@ def g1(u):
     except Exception as e: return None
 with cf.ThreadPoolExecutor(4) as p: fam = [f for f in p.map(g1, urls) if f]
 fam.sort(); lib = [(f, "family", "fa" + os.path.basename(f), "fa") for f in fam]; print("family", len(fam))
-from datasets import load_dataset, Image as DI
-ds = load_dataset("galilai-group/INRIA-holidays"); print(ds)
 n = 0
-for sp in ds:
-    d = ds[sp]; print(sp, d.features); ic = [k for k, v in d.features.items() if isinstance(v, DI)][0]
-    for r in d:
-        im = r[ic]; meta = {k: v for k, v in r.items() if k != ic}
-        if n < 3: print(meta)
-        nm = next((str(v) for v in meta.values() if re.search(r"\d{6}", str(v))), None)
-        sc = "ho" + (re.search(r"\d{6}", nm).group()[:4] if nm else str(meta.get("label", meta.get("group", n))))
-        f = f"{T}/h{n}.jpg"; edits.fit(im.convert("RGB"), 1600).save(f, quality=93); lib.append((f, "holidays", f"h{n}", sc)); n += 1
+for part in ("jpg1", "jpg2"):
+    tarfile.open(get(f"ftp://ftp.inrialpes.fr/pub/lear/douze/data/{part}.tar.gz", f"{T}/{part}.tgz")).extractall(T + "/ho", filter="data")
+def shrink(f): edits.fit(Image.open(f).convert("RGB"), 1600).save(f, quality=93); return f
+with cf.ProcessPoolExecutor() as p: hols = list(p.map(shrink, sorted(glob.glob(T + "/ho/**/*.jpg", recursive=True)), chunksize=8))
+for f in hols: lib.append((f, "holidays", "h" + os.path.basename(f), "ho" + os.path.basename(f)[:4])); n += 1
 print("holidays", n, "scenes", len({x[3] for x in lib if x[1] == "holidays"}))
 z = zipfile.ZipFile(get("http://images.cocodataset.org/zips/val2017.zip", T + "/coco.zip"))
 for i, nm in enumerate([x for x in sorted(z.namelist()) if x.endswith(".jpg")][:1200]):
