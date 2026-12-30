@@ -43,3 +43,4 @@ jobs:
           git add app/src/main/assets/photo_copy.tflite; git diff --cached --quiet || { git commit -qm "ข้อ 3: โมเดลหารูปแต่ง (SSCD) ที่แปลงแล้ว"; git pull -q --rebase; git push -q; }
       - uses: actions/upload-artifact@v4
         with: {name: "tflite-${{ matrix.model }}-${{ matrix.size }}", path: /tmp/out, retention-days: 7}
+

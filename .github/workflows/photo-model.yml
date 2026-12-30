@@ -68,15 +68,45 @@ jobs:
           kotlinc $S/CopyMatch.kt $S/PerceptualHash.kt $S/Sharpness.kt $S/Ssim.kt tools/photo/stubs/*.kt tools/photo/MeasureCopy.kt -include-runtime -d /tmp/w/m.jar 2>&1 | grep -v warning || true
           python tools/photo/report.py /tmp/set /tmp/emb /tmp/w
   app:
+    needs: photos
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - uses: actions/cache/restore@v4
+        with: {path: /tmp/set, key: "photos-${{ hashFiles('tools/photo/build.py', 'tools/photo/edits.py') }}", fail-on-cache-miss: true}
       - uses: actions/setup-java@v4
         with: {distribution: temurin, java-version: "17"}
       - uses: gradle/actions/setup-gradle@v4
         with: {gradle-version: "8.14.3"}
-      - run: |
+      - name: Build
+        run: |
+          sudo apt-get install -yq fonts-dejavu-core > /dev/null; pip install -q pillow numpy
           yes | "$ANDROID_HOME"/cmdline-tools/latest/bin/sdkmanager "platforms;android-35" "build-tools;35.0.0" > /dev/null || true
           bash scripts/fetch-model.sh > /dev/null || true
-          gradle assembleRelease --no-daemon -q 2>&1 | grep -E "^e:|^w:.*(DuplicateEngine|CopyMatch|HashCache|PerceptualHash)|FAILED|rror" || true; ls -la app/build/outputs/apk/release
+          git fetch -q --depth 1 origin tag v1.10 && git worktree add -q /tmp/old v1.10 && cp app/src/main/assets/mobilenet_v3_small.tflite /tmp/old/app/src/main/assets/
+          for d in . /tmp/old; do (cd $d && gradle assembleRelease -Pemulator --no-daemon -q 2>&1 | grep -E "^e:|FAILED|rror" || true; ls -la app/build/outputs/apk/release); done
+          keytool -genkeypair -keystore /tmp/test.jks -storepass android -keypass android -alias t -keyalg RSA -validity 100 -dname CN=test
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          for x in "/tmp/test.apk ." "/tmp/testold.apk /tmp/old"; do set -- $x
+            "$BT/zipalign" -p -f 4 $2/app/build/outputs/apk/release/*.apk /tmp/a.apk
+            "$BT/apksigner" sign --ks /tmp/test.jks --ks-pass pass:android --out $1 /tmp/a.apk
+          done
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          cores: 4
+          ram-size: 4096M
+          disk-size: 6G
+          profile: pixel_7
+          disable-animations: true
+          script: python tools/photo/emulator.py /tmp/set /tmp/test.apk /tmp/shots /tmp/testold.apk 2>&1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: shots, path: /tmp/shots, retention-days: 3}
