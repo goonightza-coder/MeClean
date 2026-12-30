@@ -24,7 +24,9 @@ import kotlin.math.sqrt
  * 5. Small, blurred or turned faces never start or join groups. They, and people seen only once or
  *    twice, are compared with the closest pictures of everybody known: a clear winner gets them, a
  *    likely one is guessed for the user to confirm, the rest is only put together with its like.
- *    What the user confirms becomes a picture to compare with, what he refuses counts against.
+ *    Leftover faces that look alike speak together: one of them may be close to a known picture
+ *    where the others are not. What the user confirms becomes a picture to compare with, what he
+ *    refuses counts against, also for the faces that look like it.
  *
  * The numbers in [Config] were chosen with tools/face, results in tools/face/README.md.
  */
@@ -50,6 +52,10 @@ class PeopleClusterer(private val cfg: Config = Config()) {
          * ahead of the next person counts half on top. Strangers are why this is so strict.
          */
         val name: Float = 0.50f,
+        /** Added for every step a face is less clear than [CLEAR]: a blurred face is less like everybody. */
+        val blur: Float = 0.03f,
+        /** Leftover faces from this similarity on are compared together, weighted by how alike they are; 9 = each alone. */
+        val together: Float = 0.45f,
         /** From here on the user is asked whether it is that person. */
         val guess: Float = 0.35f,
         /** Leftover faces nobody was guessed for are shown together from this average similarity on. */
@@ -65,10 +71,11 @@ class PeopleClusterer(private val cfg: Config = Config()) {
      * One face. [cluster] = index into the input clusters when it must stay there, else -1.
      * [before] = the input person it belonged to so far, only used to let people keep their identity.
      * [day] = when the photo was taken, in days; 0 = unknown. [not] = input persons the user said it is not.
+     * [clarity] = how much the model saw in it ([FaceNets.Reading.clarity]).
      */
     class Face(
         val photo: Long, val emb: FloatArray, val clear: Boolean, val cluster: Int = -1, val before: Int = -1, val day: Int = 0,
-        val not: IntArray = NO_INTS,
+        val not: IntArray = NO_INTS, val clarity: Float = CLEAR,
     )
 
     /** [person] = index into the input persons. */
@@ -397,7 +404,7 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         val rest = left.filter { u -> guessScore[u.faces[0]] < cfg.guess && (u.group < 0 && groupOf[u.faces[0]] < 0 || u.group >= 0 && !known(personRoot(groups[u.group].person))) }
             .flatMap { it.faces.asList() }
         if (cfg.pile < STRICT && rest.size > 1 && !isCancelled()) {
-            val r = PeopleClusterer(cfg.copy(join = cfg.pile, ask = cfg.pile, common = 0f, window = 0, far = 0f, pile = STRICT, name = 9f, guess = 9f))
+            val r = PeopleClusterer(cfg.copy(join = cfg.pile, ask = cfg.pile, common = 0f, window = 0, far = 0f, pile = STRICT, name = 9f, guess = 9f, together = 9f))
                 .run(rest.map { Face(faces[it].photo, embs[it], true) }, emptyList(), emptyList(), emptyList(), isCancelled)
             val size = IntArray(r.personSource.size)
             for (x in rest.indices) size[r.personOf[r.clusterOf[x]]]++
@@ -487,6 +494,14 @@ class PeopleClusterer(private val cfg: Config = Config()) {
     private class Left(val group: Int, var faces: IntArray) {
         var person = -1
         var score = -1f
+
+        /** The most likely people (places in the list of [compare]) and how alike each is; 0 = cannot be that one. */
+        var likely = NO_INTS
+        var alike = FloatArray(0)
+        var cannot = BooleanArray(0)
+
+        /** How much it looks like someone the user said it is not. */
+        var refused = -1f
     }
 
     /** What a person looks like: [size] pictures in [all], clear ones and those the user confirmed. */
@@ -536,44 +551,114 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         if (left.isEmpty() || galleries.isEmpty()) return
         val people = galleries.entries.toList()
         val not = faces.map { f -> if (f.not.isEmpty()) NO_INTS else IntArray(f.not.size) { root(f.not[it]) } }
+        inParallel(left.size, isCancelled) {
+            val rough = FloatArray(people.size)
+            val sims = FloatArray(GALLERY + 1);
+            { x ->
+                val u = left[x]
+                // the exact comparison only for the most likely people
+                for (k in people.indices) rough[k] = u.faces.maxOf { dot(embs[it], people[k].value.middle) }
+                val order = people.indices.sortedByDescending { rough[it] }.take(LIKELY).toIntArray()
+                val alike = FloatArray(order.size)
+                val cannot = BooleanArray(order.size)
+                for (o in order.indices) {
+                    val (p, g) = people[order[o]]
+                    if (u.faces.any { photosOf[p]?.contains(faces[it].photo) == true }) {
+                        cannot[o] = true
+                        continue
+                    }
+                    var s = 0f
+                    for (i in u.faces) s += closest(embs[i], g, sims)
+                    s /= u.faces.size
+                    if (u.faces.any { p in not[it] }) {
+                        u.refused = max(u.refused, s)
+                        cannot[o] = true
+                    } else if (g.refused.isNotEmpty() && u.faces.any { i -> g.refused.any { dot(it, embs[i]) > s } }) {
+                        // more like a face the user refused for this person than like the person
+                        cannot[o] = true
+                    } else {
+                        alike[o] = s
+                    }
+                }
+                u.likely = order
+                u.alike = alike
+                u.cannot = cannot
+            }
+        }
+        if (isCancelled()) return
+        val means = Array(left.size) { x ->
+            val f = left[x].faces
+            if (f.size == 1) embs[f[0]] else FloatArray(embs[f[0]].size).also { v ->
+                for (i in f) for (d in v.indices) v[d] += embs[i][d]
+                normalize(v)
+            }
+        }
+        val near = if (cfg.together > 1f) Array(left.size) { NO_INTS } else neighbours(left.size, { means[it] }, { 1 }, cfg.together, isCancelled) { }
+        if (isCancelled()) return
+        inParallel(left.size, isCancelled) {
+            val sum = FloatArray(people.size);
+            { x ->
+                val u = left[x]
+                sum.fill(0f)
+                var weights = 0f
+                var base = 0f
+                fun add(o: Left, w: Float) {
+                    weights += w
+                    // people not looked at closely count as the least likely one that was
+                    var least = 0f
+                    if (o.likely.size < people.size) {
+                        least = Float.MAX_VALUE
+                        for (k in o.likely.indices) if (!o.cannot[k]) least = min(least, o.alike[k])
+                        if (least == Float.MAX_VALUE) least = 0f
+                    }
+                    base += w * least
+                    for (k in o.likely.indices) sum[o.likely[k]] += w * (o.alike[k] - least)
+                }
+                add(u, 1f)
+                for (y in near[x]) {
+                    val o = left[y]
+                    // two faces of one photo are two people
+                    if (u.faces.any { i -> o.faces.any { faces[i].photo == faces[it].photo } }) continue
+                    val s = dot(means[x], means[y])
+                    add(o, s * s)
+                }
+                var next = -1f
+                for (k in u.likely.indices) {
+                    if (u.cannot[k]) continue
+                    val s = (sum[u.likely[k]] + base) / weights
+                    if (s > u.score) {
+                        next = u.score
+                        u.score = s
+                        u.person = people[u.likely[k]].key
+                    } else if (s > next) {
+                        next = s
+                    }
+                }
+                // looking like the one it is not makes everybody else less certain, not more
+                next = max(next, u.refused)
+                // being ahead means nothing when there was nobody to compare with
+                if (u.person >= 0) {
+                    if (next > -1f) u.score += (u.score - max(next, 0f)) / 2
+                    var missing = 0f
+                    for (i in u.faces) missing += (CLEAR - faces[i].clarity).coerceIn(0f, 3f)
+                    u.score += cfg.blur * missing / u.faces.size
+                }
+            }
+        }
+    }
+
+    /** Runs what [make] returns (made once per thread) for 0 until [n]. */
+    private fun inParallel(n: Int, isCancelled: () -> Boolean, make: () -> (Int) -> Unit) {
         val next = java.util.concurrent.atomic.AtomicInteger(0)
         var failure: Throwable? = null
-        val workers = (0 until max(1, min(cfg.threads, left.size / 64 + 1))).map { t ->
+        val workers = (0 until max(1, min(cfg.threads, n / 64 + 1))).map { t ->
             Thread {
                 try {
-                    val rough = FloatArray(people.size)
-                    val sims = FloatArray(GALLERY + 1)
+                    val work = make()
                     while (!isCancelled()) {
-                        val u = left.getOrNull(next.getAndIncrement()) ?: break
-                        // the exact comparison only for the most likely people
-                        for (k in people.indices) rough[k] = u.faces.maxOf { dot(embs[it], people[k].value.middle) }
-                        val order = people.indices.sortedByDescending { rough[it] }.take(LIKELY)
-                        var next = -1f
-                        var refusedBest = -1f
-                        for (k in order) {
-                            val (p, g) = people[k]
-                            if (u.faces.any { photosOf[p]?.contains(faces[it].photo) == true }) continue
-                            var s = 0f
-                            for (i in u.faces) s += closest(embs[i], g, sims)
-                            s /= u.faces.size
-                            // looking like the one it is not makes everybody else less certain, not more
-                            if (u.faces.any { p in not[it] }) {
-                                refusedBest = max(refusedBest, s)
-                                continue
-                            }
-                            // more like a face the user refused for this person than like the person
-                            if (g.refused.isNotEmpty() && u.faces.any { i -> g.refused.any { dot(it, embs[i]) > s } }) continue
-                            if (s > u.score) {
-                                next = u.score
-                                u.score = s
-                                u.person = p
-                            } else if (s > next) {
-                                next = s
-                            }
-                        }
-                        next = max(next, refusedBest)
-                        // being ahead means nothing when there was nobody to compare with
-                        if (u.person >= 0 && next > -1f) u.score += (u.score - max(next, 0f)) / 2
+                        val i = next.getAndIncrement()
+                        if (i >= n) break
+                        work(i)
                     }
                 } catch (e: Throwable) {
                     failure = e
@@ -625,7 +710,7 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         if (cfg.common == 0f || clear.size < 2) return same
         val step = (clear.size + SAMPLE - 1) / SAMPLE // a sample is enough for an average
         val some = clear.indices.filter { it % step == 0 }.map { Face(faces[clear[it]].photo, faces[clear[it]].emb, true) }
-        val strict = PeopleClusterer(cfg.copy(join = STRICT, ask = STRICT, common = 0f, window = 0, far = 0f, pile = STRICT, name = 9f, guess = 9f))
+        val strict = PeopleClusterer(cfg.copy(join = STRICT, ask = STRICT, common = 0f, window = 0, far = 0f, pile = STRICT, name = 9f, guess = 9f, together = 9f))
             .run(some, emptyList(), emptyList(), emptyList(), isCancelled)
         val dim = some[0].emb.size
         val groups = strict.clusterSource.size
@@ -729,7 +814,10 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         /** A person is shown from this many photos on. */
         const val SHOWN = 3
         private const val GALLERY = 400
-        private const val LIKELY = 12
+        private const val LIKELY = 24
+
+        /** From this [Face.clarity] on a face can start a person. */
+        const val CLEAR = 10.8f
 
         /** Scales [v] to length 1 in place; false when it has no direction. */
         fun normalize(v: FloatArray): Boolean {

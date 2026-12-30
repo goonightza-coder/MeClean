@@ -64,6 +64,8 @@ data class PeopleData(
     /** Photos already looked at / not yet looked at. */
     val checked: Int = 0,
     val waiting: Int = 0,
+    /** Of [waiting]: photos whose faces are known, but were read by an older version of the app. */
+    val outdated: Int = 0,
     /** Person -> how many faces the user gave them that the last sort already used. */
     val told: Map<Long, Int> = emptyMap(),
 ) {
@@ -307,7 +309,7 @@ class PeopleRepository(private val app: MeCleanApp) {
             val clear = size >= CLEAR_SIZE && f.score >= CLEAR_SCORE && front >= CLEAR_FRONT && r.clarity >= CLEAR_LENGTH
             // for choosing the picture that stands for a person
             val quality = f.score * (0.35f + 0.65f * front) * min(1f, size / 160f) * ((r.clarity - 8f) / 5f).coerceIn(0.1f, 1f)
-            out.add(FaceDb.NewFace(f, bmp.width, bmp.height, quality, clear, r.emb))
+            out.add(FaceDb.NewFace(f, bmp.width, bmp.height, quality, clear, r.emb, r.clarity))
         }
         return out
     }
@@ -374,7 +376,7 @@ class PeopleRepository(private val app: MeCleanApp) {
                 PeopleClusterer.Face(
                     f.photo, s.embs.getValue(f.id), f.clear, if (stays) cIndex[f.cluster] ?: -1 else -1,
                     person?.let { pIndex[it] } ?: -1, s.days[f.photo] ?: 0,
-                    s.refused[f.id]?.mapNotNull { pIndex[it] }?.toIntArray() ?: NOBODY,
+                    s.refused[f.id]?.mapNotNull { pIndex[it] }?.toIntArray() ?: NOBODY, f.clarity,
                 )
             },
             s.clusters.map { PeopleClusterer.Cluster(pIndex.getValue(it.value)) },
@@ -474,12 +476,14 @@ class PeopleRepository(private val app: MeCleanApp) {
             val images = wanted(MediaStoreReader.queryImages(app, emptySet()))
             val photos = images.associateBy { it.id }
             val known: Map<Long, Pair<Long, Long>>
+            val old: Set<Long>
             val faces: List<FaceRow>
             val personOf: Map<Long, Long>
             val rows: Map<Long, PersonRow>
             val asked: List<QuestionRow>
             lock.withLock {
                 known = db.photos()
+                old = db.outdated()
                 faces = db.faces().filter { it.photo in photos }
                 personOf = db.clusters()
                 rows = db.persons().associateBy { it.id }
@@ -518,6 +522,7 @@ class PeopleRepository(private val app: MeCleanApp) {
                 alone = faces.groupingBy { it.photo }.eachCount().filterValues { it == 1 }.keys,
                 checked = images.count { known[it.id] == (it.dateModifiedSec to it.sizeBytes) },
                 waiting = images.count { known[it.id] != (it.dateModifiedSec to it.sizeBytes) },
+                outdated = images.count { it.id in old },
                 told = toldUsed,
             )
             synchronized(answered) {
@@ -758,7 +763,7 @@ class PeopleRepository(private val app: MeCleanApp) {
         private const val MAX_QUESTIONS = 10
 
         /** Raised when PeopleClusterer changes so much that every album should be sorted again. */
-        private const val SORTER = 3
+        private const val SORTER = 4
         private const val FULL_SORT = 15_000
 
         private const val SHOWN = PeopleClusterer.SHOWN
@@ -770,6 +775,6 @@ class PeopleRepository(private val app: MeCleanApp) {
         private const val CLEAR_SIZE = 30f
         private const val CLEAR_SCORE = 0.78f
         private const val CLEAR_FRONT = 0.25f
-        private const val CLEAR_LENGTH = 10.8f
+        private const val CLEAR_LENGTH = PeopleClusterer.CLEAR
     }
 }

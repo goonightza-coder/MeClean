@@ -40,17 +40,13 @@ fun shownOf(fs: List<F>, c: IntArray, pOf: IntArray, np: Int, fixed: (Int) -> Bo
     return IntArray(fs.size) { if (c[it] < 0) -1 else pOf[c[it]].let { p -> if (ph[p].size >= 3 || fixed(p)) p else -1 } }
 }
 
-fun before(albums: List<Album>): Tally { val t = Tally("1.8"); for (al in albums) { val fs = al.faces
-    val r = old18.PeopleClusterer().run(fs.map { old18.PeopleClusterer.Face(it.photo, it.emb, it.clear, day = it.day) }, emptyList(), emptyList(), emptyList())
-    tally(t, al, Out(shownOf(fs, r.clusterOf, r.personOf, r.personSource.size) { false }, IntArray(fs.size) { -1 }, IntArray(fs.size) { -1 })) }; return t }
-
 /** [rounds] times: confirm every guess. [refuse]: also remember the wrong ones. */
 fun rounds(albums: List<Album>, cfg: Config, rounds: Int, refuse: Boolean = true): List<Tally> {
     val out = List(rounds + 1) { Tally("after $it rounds") }
     for (al in albums) { val fs = al.faces; val n = fs.size
         var held = IntArray(n) { -1 }; var before = IntArray(n) { -1 }; var clusters = listOf<Int>(); var fixed = BooleanArray(0); var not = Array(n) { IntArray(0) }; var taps = 0
         for (k in 0..rounds) {
-            val r = PeopleClusterer(cfg).run(fs.indices.map { val f = fs[it]; PeopleClusterer.Face(f.photo, f.emb, f.clear, held[it], before[it], f.day, not[it]) }, clusters.map { PeopleClusterer.Cluster(it) }, fixed.map { PeopleClusterer.Person(it) }, emptyList())
+            val r = PeopleClusterer(cfg).run(fs.indices.map { made(fs[it], held[it], before[it], not[it]) }, clusters.map { PeopleClusterer.Cluster(it) }, fixed.map { PeopleClusterer.Person(it) }, emptyList())
             val np = r.personSource.size; val fx = BooleanArray(np) { r.personSource[it].let { s -> s >= 0 && fixed[s] } }
             val shown = shownOf(fs, r.clusterOf, r.personOf, np) { fx[it] }
             out[k].taps += taps
@@ -82,21 +78,15 @@ fun leftTests(args: Array<String>): Map<String, List<Album>> {
         Album("", l.filter { it.who !in out || !it.clear || seen.add(it.who) }) }
     tests["bad, half passers-by"] = passers(labelled(bad), 8); tests["family, half passers-by"] = passers(labelled(family), 8)
     tests["side views, half passers-by"] = passers(cfp, 4); tests["growing up, half passers-by"] = passers(grow, 4)
-    if (args.size > 1) { val lfw = load(args[1] + "/one.bin"); val hard = load(args[1] + "/hard.bin"); val hl = floats(args[1] + "/hardlen.bin"); val ln = floats(args[1] + "/len.bin")
-        val by = lfw.lab.indices.groupBy { lfw.lab[it] }
-        fun lf(i: Int, b: Boolean) = F(lfw.lab[i], i.toLong(), 14000 + rnd.nextInt(3000), (if (b) hl[i] else ln[i]) >= 10.8f, if (b) hard.emb[i] else lfw.emb[i])
-        tests["40 friends, 1500 strangers"] = List(3) { Album("", (by.values.filter { it.size >= 10 }.shuffled(rnd).take(40).flatMap { it.shuffled(rnd).take(40) } + by.values.filter { it.size == 1 }.shuffled(rnd).take(1500).flatten()).map { lf(it, rnd.nextInt(2) == 0) }) } }
+    val lfw = set("$h/lfw.bin"); val good = lfw.filter { !it.bad }.groupBy { it.who }.toSortedMap(); val shaken = lfw.filter { it.bad }.groupBy { it.who }
+    tests["40 friends, 1500 strangers"] = List(3) { Album("", good.keys.filter { good.getValue(it).size >= 10 }.shuffled(rnd).take(40).flatMap { w -> good.getValue(w).filterIndexed { i, _ -> i % 2 == 0 } + shaken[w].orEmpty().filterIndexed { i, _ -> i % 2 == 1 } } +
+        good.keys.filter { good.getValue(it).size == 1 }.take(1500).mapNotNull { w -> if (rnd.nextBoolean()) good.getValue(w)[0] else shaken[w]?.get(0) }) }
     return tests
 }
 
 fun main(args: Array<String>) {
-    val tests = leftTests(args)
-    println("########## what is left")
-    for ((n, a) in tests) { println("== $n: clear %.0f%%".format(100.0 * a.sumOf { x -> x.faces.count { it.clear } } / a.sumOf { it.faces.size })); println(before(a).text()); rounds(a, Config(), 3).forEach { println(it.text()) } }
-    if (args.size > 2) { val b = Config()
-        fun sweep(what: String, l: List<Pair<String, Config>>, k: Int, refuse: Boolean = true) { println("########## $what"); for ((n, a) in tests) { println("== $n"); for ((t, c) in l) println("%-16s ".format(t) + rounds(a, c, k, refuse)[k].text()) } }
-        sweep("bar for naming", listOf(.42f, .46f, .50f, .54f, .58f).map { "$it" to b.copy(name = it) }, 0)
-        sweep("bar for guessing", listOf(.26f, .29f, .32f, .35f, .38f).map { "$it" to b.copy(guess = it) }, 0)
-        sweep("piles", listOf(.24f, .28f, .32f, .36f, .40f).map { "$it" to b.copy(pile = it) }, 0)
-        sweep("not remembering", listOf("chosen" to b), 2, false) }
+    val tests = leftTests(args); val b = Config()
+    println("########## what is left: " + args[1])
+    for ((n, a) in tests) { println("== $n: clear %.0f%%".format(100.0 * a.sumOf { x -> x.faces.count { it.clear } } / a.sumOf { it.faces.size })); rounds(a, b, 3).forEach { println(it.text()) } }
+    if (args.size > 2) sweeps(tests)
 }

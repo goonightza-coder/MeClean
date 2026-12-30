@@ -161,11 +161,36 @@ class FaceNets(context: Context, threads: Int) : Closeable {
         return cur
     }
 
+    /**
+     * The five points of [f], looked up again with the face shown in three sizes: the first look saw
+     * the whole picture, where a small face is only a few cells wide. Exact points make the biggest
+     * difference to what the recogniser sees (tools/face/README.md).
+     */
+    private fun again(picture: Bitmap, f: FaceBox): FloatArray {
+        val sum = FloatArray(10)
+        var n = 0
+        for (wide in LOOKS) {
+            val scale = wide / max(f.width, f.height)
+            val view = FaceMath.DETECT / scale
+            val cx = (f.left + f.right) / 2
+            val cy = (f.top + f.bottom) / 2
+            val best = pass(picture, scale, cx - view / 2, cy - view / 2, 0.4f).filter {
+                val size = max(it.width, it.height) * scale
+                kotlin.math.abs((it.left + it.right) / 2 - cx) * scale < wide * 0.35f && kotlin.math.abs((it.top + it.bottom) / 2 - cy) * scale < wide * 0.35f &&
+                    size > wide * 0.55f && size < wide * 1.7f
+            }.maxByOrNull { it.score } ?: continue
+            for (k in 0 until 10) sum[k] += best.points[k]
+            n++
+        }
+        return if (n == 0) f.points else FloatArray(10) { sum[it] / n }
+    }
+
     /** What the recogniser says about one face: [emb] has length 1, [clarity] = length before that. */
     class Reading(val emb: FloatArray, val clarity: Float)
 
     /** Turns the face [f] of [picture] upright and reads it. */
     fun read(picture: Bitmap, f: FaceBox): Reading? {
+        val points = again(picture, f)
         // cut the face out (the reference square plus a margin) and halve it while it is much too big
         val side = max(f.width, f.height)
         val l = (f.left - side * 0.6f).toInt().coerceIn(0, picture.width - 1)
@@ -173,7 +198,7 @@ class FaceNets(context: Context, threads: Int) : Closeable {
         val r = (f.right + side * 0.6f).toInt().coerceIn(l + 1, picture.width)
         val b = (f.bottom + side * 0.6f).toInt().coerceIn(t + 1, picture.height)
         var cut = Bitmap.createBitmap(picture, l, t, r - l, b - t)
-        val a = FaceMath.align(FloatArray(10) { f.points[it] - if (it % 2 == 0) l else t }) ?: return null
+        val a = FaceMath.align(FloatArray(10) { points[it] - if (it % 2 == 0) l else t }) ?: return null
         val straight = Bitmap.createBitmap(FaceMath.CROP, FaceMath.CROP, Bitmap.Config.ARGB_8888)
         try {
             val m = Matrix()
@@ -193,10 +218,20 @@ class FaceNets(context: Context, threads: Int) : Closeable {
             if (cut !== picture) cut.recycle()
             straight.recycle()
         }
-        // averaging with the mirrored face was measured too: twice the time, no better sorting
+        val one = recognise(false)
+        val len = kotlin.math.sqrt(PeopleClusterer.dot(one, one))
+        val two = recognise(true)
+        if (!PeopleClusterer.normalize(one) || !PeopleClusterer.normalize(two)) return null
+        for (d in one.indices) one[d] += two[d]
+        return if (PeopleClusterer.normalize(one)) Reading(one, len) else null
+    }
+
+    /** The recogniser on [recPixels], as they are or mirrored. */
+    private fun recognise(mirrored: Boolean): FloatArray {
         val out = Array(1) { FloatArray(DIM) }
         var o = 0
-        for (p in recPixels) {
+        for (y in 0 until FaceMath.CROP) for (x in 0 until FaceMath.CROP) {
+            val p = recPixels[y * FaceMath.CROP + if (mirrored) FaceMath.CROP - 1 - x else x]
             recFloats[o++] = (p shr 16 and 0xFF).toFloat()
             recFloats[o++] = (p shr 8 and 0xFF).toFloat()
             recFloats[o++] = (p and 0xFF).toFloat()
@@ -204,9 +239,7 @@ class FaceNets(context: Context, threads: Int) : Closeable {
         recIn.rewind()
         recIn.asFloatBuffer().put(recFloats)
         recogniser.run(recIn, out)
-        var len = 0f
-        for (v in out[0]) len += v * v
-        return if (PeopleClusterer.normalize(out[0])) Reading(out[0], kotlin.math.sqrt(len)) else null
+        return out[0]
     }
 
     override fun close() {
@@ -217,6 +250,12 @@ class FaceNets(context: Context, threads: Int) : Closeable {
 
     companion object {
         const val DIM = 128
+
+        /** Raise when [read] gives other numbers for the same face: every photo is read again then. */
+        const val READER = 2
+
+        /** Widths of a face, in the detector's picture, at which its points are looked up again. */
+        private val LOOKS = floatArrayOf(140f, 220f, 320f)
         private const val MIN_SCORE = 0.7f
         private const val HINT = 0.35f
         private const val SURE = 0.8f

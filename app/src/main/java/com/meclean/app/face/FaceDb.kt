@@ -26,6 +26,8 @@ class FaceRow(
     val likely: Float = 0f,
     /** Faces that are nobody's but probably one person share this number; 0 = alone. */
     val pile: Int = 0,
+    /** See [FaceNets.Reading.clarity]. */
+    val clarity: Float = PeopleClusterer.CLEAR,
 )
 
 class PersonRow(
@@ -40,7 +42,7 @@ class PersonRow(
 class QuestionRow(val a: Long, val b: Long, val score: Float)
 
 /** Everything the face feature knows. App-private, not backed up, removed by [wipe]. */
-class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NAME, null, 3) {
+class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NAME, null, 4) {
     init {
         setWriteAheadLoggingEnabled(true)
     }
@@ -51,8 +53,9 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
     }
 
     override fun onCreate(db: SQLiteDatabase) {
+        // reader = the [FaceNets.READER] its faces were read with
         // gone = when the photo was first missing from the gallery (0 = it is there)
-        db.execSQL("CREATE TABLE photo(id INTEGER PRIMARY KEY NOT NULL, modified INTEGER NOT NULL, size INTEGER NOT NULL, gone INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE TABLE photo(id INTEGER PRIMARY KEY NOT NULL, modified INTEGER NOT NULL, size INTEGER NOT NULL, gone INTEGER NOT NULL DEFAULT 0, reader INTEGER NOT NULL DEFAULT 1)")
         // photos that could not be opened, and how often that was tried
         db.execSQL("CREATE TABLE failed(id INTEGER PRIMARY KEY NOT NULL, modified INTEGER NOT NULL, size INTEGER NOT NULL, tries INTEGER NOT NULL)")
         // a person who was joined to another: later answers about the old one go to the new one
@@ -60,7 +63,7 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
         db.execSQL(
             "CREATE TABLE face(id INTEGER PRIMARY KEY AUTOINCREMENT, photo INTEGER NOT NULL, l REAL, t REAL, r REAL, b REAL, " +
                 "quality REAL NOT NULL, clear INTEGER NOT NULL, emb BLOB NOT NULL, cluster INTEGER NOT NULL DEFAULT 0, held INTEGER NOT NULL DEFAULT 0, " +
-                "guess INTEGER NOT NULL DEFAULT 0, likely REAL NOT NULL DEFAULT 0, pile INTEGER NOT NULL DEFAULT 0)"
+                "guess INTEGER NOT NULL DEFAULT 0, likely REAL NOT NULL DEFAULT 0, pile INTEGER NOT NULL DEFAULT 0, clarity REAL NOT NULL DEFAULT 10.8)"
         )
         db.execSQL("CREATE INDEX face_photo ON face(photo)")
         db.execSQL("CREATE TABLE cluster(id INTEGER PRIMARY KEY AUTOINCREMENT, person INTEGER NOT NULL)")
@@ -93,14 +96,28 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
             )
             db.execSQL("UPDATE face SET cluster=0, held=0 WHERE id IN (SELECT face FROM refused)")
         }
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE face ADD COLUMN clarity REAL NOT NULL DEFAULT 10.8")
+            db.execSQL("ALTER TABLE photo ADD COLUMN reader INTEGER NOT NULL DEFAULT 1")
+        }
     }
 
-    /** photo id -> (modified, size) it was read at; also photos that failed too often to try again. */
+    /**
+     * photo id -> (modified, size) it was read at; also photos that failed too often to try again. Not
+     * those read by an older [FaceNets.READER]: their faces are used, but they are to be read again.
+     */
     fun photos(): HashMap<Long, Pair<Long, Long>> {
         val out = HashMap<Long, Pair<Long, Long>>()
-        readableDatabase.rawQuery("SELECT id, modified, size FROM photo UNION ALL SELECT id, modified, size FROM failed WHERE tries>=$MAX_TRIES", null).use { c ->
+        readableDatabase.rawQuery("SELECT id, modified, size FROM photo WHERE reader>=${FaceNets.READER} UNION ALL SELECT id, modified, size FROM failed WHERE tries>=$MAX_TRIES", null).use { c ->
             while (c.moveToNext()) out[c.getLong(0)] = c.getLong(1) to c.getLong(2)
         }
+        return out
+    }
+
+    /** Photos whose faces are known, but from an older [FaceNets.READER]. */
+    fun outdated(): HashSet<Long> {
+        val out = HashSet<Long>()
+        readableDatabase.rawQuery("SELECT id FROM photo WHERE reader<${FaceNets.READER}", null).use { c -> while (c.moveToNext()) out.add(c.getLong(0)) }
         return out
     }
 
@@ -113,12 +130,12 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
 
     fun faces(): List<FaceRow> {
         val out = ArrayList<FaceRow>()
-        readableDatabase.rawQuery("SELECT id, photo, l, t, r, b, quality, clear, cluster, held, guess, likely, pile FROM face ORDER BY id", null).use { c ->
+        readableDatabase.rawQuery("SELECT id, photo, l, t, r, b, quality, clear, cluster, held, guess, likely, pile, clarity FROM face ORDER BY id", null).use { c ->
             while (c.moveToNext()) out.add(
                 FaceRow(
                     c.getLong(0), c.getLong(1), c.getFloat(2), c.getFloat(3), c.getFloat(4), c.getFloat(5),
                     c.getFloat(6), c.getInt(7) != 0, c.getLong(8), c.getInt(9) != 0,
-                    c.getLong(10), c.getFloat(11), c.getInt(12),
+                    c.getLong(10), c.getFloat(11), c.getInt(12), c.getFloat(13),
                 )
             )
         }
@@ -195,20 +212,29 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
         return out
     }
 
-    class NewFace(val box: FaceBox, val width: Int, val height: Int, val quality: Float, val clear: Boolean, val emb: FloatArray)
+    class NewFace(val box: FaceBox, val width: Int, val height: Int, val quality: Float, val clear: Boolean, val emb: FloatArray, val clarity: Float)
 
     /**
      * Replaces what is known about [photo]; an empty list remembers "no faces in it". A face that was
      * already there (the photo was edited or looked at again) stays with its person, so nothing the
-     * user said about it is lost.
+     * user said about it is lost. In an unchanged photo it is known by its place, else by its looks.
      */
     fun putPhoto(photo: Long, modified: Long, size: Long, faces: List<NewFace>) = tx { db ->
-        class Before(val id: Long, val emb: FloatArray, val cluster: Long, val held: Int, val guess: Long, val likely: Float, val pile: Int)
+        val unchanged = db.rawQuery("SELECT 1 FROM photo WHERE id=$photo AND modified=$modified AND size=$size", null).use { it.moveToFirst() }
+        class Before(val box: FloatArray, val id: Long, val emb: FloatArray, val cluster: Long, val held: Int, val guess: Long, val likely: Float, val pile: Int)
         val before = ArrayList<Before>()
-        db.rawQuery("SELECT emb, cluster, held, id, guess, likely, pile FROM face WHERE photo=$photo", null).use { c ->
-            while (c.moveToNext()) unpack(c.getBlob(0))?.let { before.add(Before(c.getLong(3), it, c.getLong(1), c.getInt(2), c.getLong(4), c.getFloat(5), c.getInt(6))) }
+        db.rawQuery("SELECT emb, cluster, held, id, guess, likely, pile, l, t, r, b FROM face WHERE photo=$photo", null).use { c ->
+            while (c.moveToNext()) unpack(c.getBlob(0))?.let { before.add(Before(FloatArray(4) { i -> c.getFloat(7 + i) }, c.getLong(3), it, c.getLong(1), c.getInt(2), c.getLong(4), c.getFloat(5), c.getInt(6))) }
         }
         fun known(f: NewFace): Before? {
+            if (unchanged) {
+                val at = floatArrayOf(f.box.left / f.width, f.box.top / f.height, f.box.right / f.width, f.box.bottom / f.height)
+                val same = before.maxByOrNull { overlap(it.box, at) }
+                if (same != null && overlap(same.box, at) >= 0.5f) {
+                    before.remove(same)
+                    return same
+                }
+            }
             val best = before.maxByOrNull { PeopleClusterer.dot(it.emb, f.emb) } ?: return null
             if (PeopleClusterer.dot(best.emb, f.emb) < SAME_FACE) return null
             before.remove(best)
@@ -220,6 +246,7 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
             put("id", photo)
             put("modified", modified)
             put("size", size)
+            put("reader", FaceNets.READER)
         }, SQLiteDatabase.CONFLICT_REPLACE)
         for (f in faces) {
             val old = known(f)
@@ -231,6 +258,7 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
                 put("b", f.box.bottom / f.height)
                 put("quality", f.quality)
                 put("clear", if (f.clear) 1 else 0)
+                put("clarity", f.clarity)
                 if (old != null) {
                     put("cluster", old.cluster)
                     put("held", old.held)
@@ -242,6 +270,14 @@ class FaceDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NA
             })
             if (old != null) db.execSQL("UPDATE refused SET face=$id WHERE face=${old.id}")
         }
+    }
+
+    /** Shared part of two boxes (left, top, right, bottom) of all that they cover: 1 = the same. */
+    private fun overlap(a: FloatArray, b: FloatArray): Float {
+        val w = minOf(a[2], b[2]) - maxOf(a[0], b[0])
+        val h = minOf(a[3], b[3]) - maxOf(a[1], b[1])
+        if (w <= 0f || h <= 0f) return 0f
+        return w * h / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - w * h)
     }
 
     /**
