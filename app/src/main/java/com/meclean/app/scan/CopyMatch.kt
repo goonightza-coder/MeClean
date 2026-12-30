@@ -75,6 +75,8 @@ object CopyMatch {
         val inliers: Int, val pairs: Int, val overlap: Float, val cover: Float, val agree: Float, val middle: Float, val blocks: Int,
         val scale: Float, val turn: Float, val mirrored: Boolean, val wobble: Float, val spots: Int,
         val plain: Float, val worst: Float,
+        /** Placement of a in b: x' = t0 x + t1 y + t2, y' = t3 x + t4 y + t5. For a mirrored match a is the mirrored picture. */
+        val t: FloatArray,
     )
 
     /**
@@ -97,7 +99,30 @@ object CopyMatch {
         val k = PhotoTrim.SIDE.toFloat() / max(big.w, big.h)
         val s = resize(big.gray(), max(8, (big.w * k).roundToInt()), max(8, (big.h * k).roundToInt()))
         val box = PhotoTrim.find(IntArray(s.w * s.h) { s.px[it].roundToInt().coerceIn(0, 255) }, s.w, s.h) ?: return false
-        return (box[2] - box[0]).toFloat() * (box[3] - box[1]) / (s.w * s.h) <= 1.25f * m.cover
+        // everything that is not plain has to lie inside the smaller picture
+        val t = m.t
+        val det = t[0] * t[4] - t[1] * t[3]
+        if (det == 0f) return false
+        for (cx in intArrayOf(box[0], box[2])) for (cy in intArrayOf(box[1], box[3])) {
+            var x = cx.toFloat() / s.w * big.w
+            val y = cy.toFloat() / s.h * big.h
+            val px: Float
+            val py: Float
+            if (big === a) {
+                if (m.mirrored) x = big.w - x
+                px = t[0] * x + t[1] * y + t[2]
+                py = t[3] * x + t[4] * y + t[5]
+            } else {
+                val u = x - t[2]
+                val v = y - t[5]
+                px = (t[4] * u - t[1] * v) / det
+                py = (t[0] * v - t[3] * u) / det
+            }
+            val small = if (big === a) b else a
+            val near = 0.03f * max(small.w, small.h)
+            if (px < -near || py < -near || px > small.w + near || py > small.h + near) return false
+        }
+        return true
     }
 
     /** A slip, chat or document as a whole: two of them never pass [isCopy], so they need not be compared. */
@@ -633,6 +658,7 @@ object CopyMatch {
             inliers, pairs, both / min(areaA, areaB), both / max(areaA, areaB), if (all.isEmpty()) 0f else good.toFloat() / all.size,
             if (all.isEmpty()) 0f else all[all.size / 2], all.size, scale, Math.toDegrees(atan2(t[3], t[0]).toDouble()).toFloat(), mirrored, fine.first, fine.second,
             min(common(shadeA), common(shadeB)), if (all.isEmpty()) 0f else all[0],
+            t.copyOf(),
         )
     }
 

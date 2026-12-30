@@ -809,7 +809,7 @@ class DuplicateEngine(
         // photos in a frame, a story or a gallery screenshot have more pixels, but not of the photo
         for ((a, l) in copiesOf) for (b in l) {
             val v = view(images[a], images[b])
-            if (!v.otherIsBigger && v.cover in 0.001f..FRAMED && (v.bare || v.size < 0.95f)) decorated.add(images[a].id)
+            if (!v.otherIsBigger && v.cover in 0.001f..FRAMED && (v.bare || (v.size < 0.95f && v.cover < WHOLE))) decorated.add(images[a].id)
         }
         val taken = HashSet<Int>()
         val gone = HashSet<RawGroup>()
@@ -828,7 +828,7 @@ class DuplicateEngine(
                 // the centre shows it much smaller than it is: removing it would lose detail
                 if (view.size < MIN_VIEW) continue
                 // it shows much that the centre does not: the whole photo of a crop, or a collage with others
-                if (view.cover < WHOLE && !view.bare && view.otherIsBigger) continue
+                if (view.cover < FRAMED && !view.bare && view.otherIsBigger) continue
                 if (view.cover < WHOLE) {
                     if (parts.any { !isCopy(images[it], images[x], false) }) continue
                 }
@@ -1144,15 +1144,18 @@ class DuplicateEngine(
             val key = pairKey(ea[t], eb[t])
             onlyNearly.add(key)
             okEdge[t] = !details.differentText(x, y, 0)
-            if (!details.mayHoldWriting(x) && !details.mayHoldWriting(y)) onlyNearly.remove(key)
+            if (isCamera(x) && isCamera(y) && !details.mayHoldWriting(x) && !details.mayHoldWriting(y)) onlyNearly.remove(key)
             reporter.tick(checked.incrementAndGet())
         }
         checkActive()
         val closer = IntList()
         for (t in 0 until ea.size) if (okEdge[t] && pairKey(ea[t], eb[t]) in onlyNearly) closer.add(t)
+        val looked = AtomicInteger(0)
+        reporter.begin(ScanPhase.AI, closer.size, 0, "Checking details")
         parallelFor(closer.size, PAGE_WORKERS, Dispatchers.Default) { t ->
             val e = closer[t]
             if (!differentWriting(images[ea[e]], images[eb[e]], 0)) onlyNearly.remove(pairKey(ea[e], eb[e]))
+            reporter.tick(looked.incrementAndGet())
             storeSome(cache)
         }
         pageStore.clear()
@@ -1890,7 +1893,7 @@ class DuplicateEngine(
         private const val PAIR_BARE = 16L
 
         /** Raise when [CopyMatch] or [TextCompare] decide differently. */
-        private const val PAIR_VERSION = 1L
+        private const val PAIR_VERSION = 2L
         private val SCREENSHOT_WORDS = listOf("screenshot", "screen_shot", "screen shot", "ภาพหน้าจอ")
         private const val MAX_NEIGHBOURS = 256
         private const val PROGRESS_EVERY_ITEMS = 50
