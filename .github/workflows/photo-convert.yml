@@ -1,0 +1,30 @@
+name: Photo model conversion
+on:
+  push:
+    branches: [photo-model]
+    paths: ["tools/photo/convert.py", ".github/workflows/photo-convert.yml"]
+permissions:
+  contents: read
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {model: sscd_disc_mixup, size: 288}
+          - {model: isc, size: 288}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - uses: actions/cache/restore@v4
+        with: {path: /tmp/set, key: "photos-${{ hashFiles('tools/photo/build.py', 'tools/photo/edits.py') }}", fail-on-cache-miss: true}
+      - run: |
+          pip install -q -r tools/face/requirements.txt 2>&1 | tail -2
+          pip install -q torch torchvision --index-url https://download.pytorch.org/whl/cpu; pip install -q pillow timm requests onnxsim "git+https://github.com/lyakaap/ISC21-Descriptor-Track-1st" 2>&1 | tail -2
+          python tools/photo/convert.py ${{ matrix.model }} ${{ matrix.size }} /tmp/set /tmp/out 2>&1 | grep -v "^20..-\|^E0000\|^W0000\|^I0000"
+          sha256sum /tmp/out/*
+      - uses: actions/upload-artifact@v4
+        with: {name: "tflite-${{ matrix.model }}-${{ matrix.size }}", path: /tmp/out, retention-days: 7}
