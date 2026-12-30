@@ -26,7 +26,7 @@ rnd = np.random.default_rng(3); pick = rnd.permutation(len(files))
 load = lambda i: np.asarray(Image.open(f"{D}/img/{files[i]}").convert("RGB").resize((size, size), Image.BILINEAR), np.float32)
 os.makedirs("/tmp/conv", exist_ok=True); os.chdir("/tmp/conv")
 ex = torch.from_numpy(load(pick[0]).transpose(2, 0, 1)[None])
-m2 = torch.jit.trace(w, ex) if model != "isc" else w
+m2 = torch.jit.trace(w, ex)
 torch.onnx.export(m2, ex, "m.onnx", input_names=["x"], output_names=["y"], opset_version=17, dynamo=False)
 subprocess.run(["onnxsim", "m.onnx", "s.onnx"], check=False); src = "s.onnx" if os.path.exists("s.onnx") else "m.onnx"
 np.save("calibration_image_sample_data_20x128x128x3_float32.npy", rnd.random((20, 128, 128, 3), dtype=np.float32))

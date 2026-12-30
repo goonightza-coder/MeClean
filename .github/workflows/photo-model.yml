@@ -28,7 +28,6 @@ jobs:
           - {model: sscd_disc_mixup, size: 288}
           - {model: sscd_disc_mixup, size: 224}
           - {model: sscd_disc_large, size: 288}
-          - {model: isc, size: 512}
           - {model: isc, size: 288}
           - {model: mnv3, size: 224}
     steps:
