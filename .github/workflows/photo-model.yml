@@ -5,27 +5,57 @@ on:
 permissions:
   contents: read
 jobs:
-  probe:
+  photos:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: set
+        with: {path: /tmp/set, key: "photos-${{ hashFiles('tools/photo/build.py', 'tools/photo/edits.py') }}"}
+      - if: steps.set.outputs.cache-hit != 'true'
+        run: sudo apt-get install -yq fonts-dejavu-core > /dev/null; pip install -q pillow numpy datasets && python tools/photo/build.py /tmp/set
+  embed:
+    needs: photos
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {model: sscd_disc_mixup, size: 288}
+          - {model: sscd_disc_mixup, size: 224}
+          - {model: sscd_disc_large, size: 288}
+          - {model: isc, size: 512}
+          - {model: isc, size: 288}
+          - {model: mnv3, size: 224}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: emb
+        with: {path: /tmp/emb, key: "emb-${{ matrix.model }}-${{ matrix.size }}-${{ hashFiles('tools/photo/build.py', 'tools/photo/edits.py', 'tools/photo/embed.py') }}"}
+      - if: steps.emb.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with: {path: /tmp/set, key: "photos-${{ hashFiles('tools/photo/build.py', 'tools/photo/edits.py') }}", fail-on-cache-miss: true}
+      - if: steps.emb.outputs.cache-hit != 'true'
+        run: |
+          pip install -q torch torchvision --index-url https://download.pytorch.org/whl/cpu; pip install -q pillow timm requests ai-edge-litert git+https://github.com/lyakaap/ISC21-Descriptor-Track-1st 2>&1 | tail -2
+          bash scripts/fetch-model.sh > /dev/null; mkdir -p /tmp/emb; M=${{ matrix.model }}; [ $M = mnv3 ] && M=app/src/main/assets/mobilenet_v3_small.tflite
+          python tools/photo/embed.py /tmp/set $M ${{ matrix.size }} /tmp/emb/${{ matrix.model }}_${{ matrix.size }}.npy
+      - uses: actions/upload-artifact@v4
+        with: {name: "emb-${{ matrix.model }}-${{ matrix.size }}", path: /tmp/emb, retention-days: 3}
+  report:
+    needs: embed
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with: {path: /tmp/set, key: "photos-${{ hashFiles('tools/photo/build.py', 'tools/photo/edits.py') }}", fail-on-cache-miss: true}
+      - uses: actions/download-artifact@v4
+        with: {pattern: "emb-*", path: /tmp/emb, merge-multiple: true}
       - run: |
-          nproc; free -g | head -2; lscpu | grep -E "Model name|avx512_vnni" | cut -c1-120
-          for u in \
-           https://dl.fbaipublicfiles.com/sscd-copy-detection/sscd_disc_mixup.torchscript.pt \
-           https://dl.fbaipublicfiles.com/sscd-copy-detection/sscd_disc_large.torchscript.pt \
-           https://huggingface.co/m3/sscd-copy-detection/resolve/main/model.safetensors \
-           https://github.com/lyakaap/ISC21-Descriptor-Track-1st/releases/download/v1.0.1/isc_ft_v107.pth.tar \
-           ftp://ftp.inrialpes.fr/pub/lear/douze/data/jpg1.tar.gz \
-           http://pascal.inrialpes.fr/data/holidays/jpg1.tar.gz \
-           https://pascal.inrialpes.fr/data/holidays/jpg1.tar.gz \
-           http://thoth.inrialpes.fr/~jegou/data.php \
-           https://dl.fbaipublicfiles.com/vissl/datasets/copydays_original.tar.gz \
-           https://dl.fbaipublicfiles.com/vissl/datasets/copydays_strong.tar.gz \
-           http://images.cocodataset.org/zips/val2017.zip \
-           http://chenlab.ece.cornell.edu/people/Andy/GallagherDataset.html ; do
-            echo "$(curl -sIL -m 25 -o /dev/null -w '%{http_code} %{size_download} %header{content-length}' "$u") rc=$? $u"; done
-          curl -s https://huggingface.co/api/models/chadloder/sscd-onnx/tree/main?recursive=true | head -c 2500; echo
-          curl -s https://huggingface.co/api/models/m3/sscd-copy-detection/tree/main | head -c 1500; echo
-          curl -s "https://huggingface.co/api/datasets?search=holidays&limit=20" | grep -o '"id":"[^"]*"' | head -20
-          curl -s "https://huggingface.co/api/datasets?search=copydays&limit=20" | grep -o '"id":"[^"]*"' | head -20
+          pip install -q numpy pillow; mkdir -p /tmp/w; S=app/src/main/java/com/meclean/app/scan
+          kotlinc $S/CopyMatch.kt $S/PerceptualHash.kt $S/Sharpness.kt $S/Ssim.kt tools/photo/stubs/*.kt tools/photo/MeasureCopy.kt -include-runtime -d /tmp/w/m.jar 2>&1 | grep -v warning || true
+          python tools/photo/report.py /tmp/set /tmp/emb /tmp/w
