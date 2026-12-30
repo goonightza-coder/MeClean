@@ -1,4 +1,4 @@
-"""convert.py MODEL SIZE SET OUT: PyTorch -> TensorFlow Lite. Input 1 x SIZE x SIZE x 3 RGB 0..255, output the
+"""convert.py MODEL SIZE SET OUT: PyTorch -> TensorFlow Lite. Input 1 x SIZE x SIZE x 3 RGB -1..1, output the
 normalised vector. Writes MODEL_SIZE_{f16,dyn,int8}.tflite (weights halved / 8 bit weights / all 8 bit).
 
 sscd_disc_mixup  MIT, (c) Meta     https://github.com/facebookresearch/sscd-copy-detection
@@ -20,10 +20,10 @@ class Net(torch.nn.Module):
         super().__init__(); s.net = net
         s.register_buffer("m", torch.tensor(mean).view(1, 3, 1, 1) * 255); s.register_buffer("d", torch.tensor(std).view(1, 3, 1, 1) * 255)
     def forward(s, x):
-        y = s.net((x - s.m) / s.d); return y / torch.sqrt((y * y).sum(1, keepdim=True) + 1e-12)
+        y = s.net((x * 127.5 + 127.5 - s.m) / s.d); return y / torch.sqrt((y * y).sum(1, keepdim=True) + 1e-12)
 w = Net().eval(); files = [l.split("\t")[0] for l in open(D + "/list.tsv").read().split("\n")]
 rnd = np.random.default_rng(3); pick = rnd.permutation(len(files))
-load = lambda i: np.asarray(Image.open(f"{D}/img/{files[i]}").convert("RGB").resize((size, size), Image.BILINEAR), np.float32)
+load = lambda i: np.asarray(Image.open(f"{D}/img/{files[i]}").convert("RGB").resize((size, size), Image.BILINEAR), np.float32) / 127.5 - 1
 os.makedirs("/tmp/conv", exist_ok=True); os.chdir("/tmp/conv")
 ex = torch.from_numpy(load(pick[0]).transpose(2, 0, 1)[None])
 m2 = torch.jit.trace(w, ex)

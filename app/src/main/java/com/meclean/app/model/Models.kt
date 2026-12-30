@@ -53,13 +53,15 @@ fun syntheticId(path: String): Long {
  * EXACT       byte-identical (any category)
  * SIMILAR     perceptual-hash match (images, videos)
  * AI_SIMILAR  embedding match (images)
+ * EDITED      the same photo with other colours, cropped, with text on it, ..., or two slips / documents
+ *             that differ in a detail (not ticked beforehand)
  * BLURRY      lone blurry / dark image
  * CONTENT     FILE: different bytes, same content (same text / same rendered pages)
  * NEAR        FILE: near version (not ticked beforehand)
  * EMPTY       FOLDER: really empty
  * HIDDEN_ONLY FOLDER: looks empty but holds hidden files (only picked one by one)
  */
-enum class MatchKind { EXACT, SIMILAR, AI_SIMILAR, BLURRY, CONTENT, NEAR, EMPTY, HIDDEN_ONLY }
+enum class MatchKind { EXACT, SIMILAR, AI_SIMILAR, EDITED, BLURRY, CONTENT, NEAR, EMPTY, HIDDEN_ONLY }
 
 /** Folders holding hidden files are deleted for good with them: never picked by "select all". */
 val MatchKind.bulkSelectable: Boolean
@@ -67,10 +69,11 @@ val MatchKind.bulkSelectable: Boolean
 
 /**
  * Ticked beforehand when "select all" asks what to take. Not ticked: blurry photos (there is no
- * better copy that stays) and near versions of a document (their contents differ).
+ * better copy that stays), near versions of a document (their contents differ) and edited copies (the
+ * edited one may be the one worth keeping).
  */
 val MatchKind.bulkByDefault: Boolean
-    get() = bulkSelectable && this != MatchKind.BLURRY && this != MatchKind.NEAR
+    get() = bulkSelectable && this != MatchKind.BLURRY && this != MatchKind.NEAR && this != MatchKind.EDITED
 
 /** Kinds where every item may be removed (no "keep one" rule): lone blurry images and folders. */
 val MatchKind.singleItems: Boolean

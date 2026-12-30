@@ -86,6 +86,7 @@ object PerceptualHash {
     /** Side of the grid used to compare text-like pictures in detail. */
     const val DETAIL = 128
     private const val BACKDROP = 128
+    private const val TRIM_DECODE = 640
 
     fun hamming(a: Long, b: Long): Int = java.lang.Long.bitCount(a xor b)
 
@@ -165,6 +166,101 @@ object PerceptualHash {
         } finally {
             bmp.recycle()
         }
+    }
+
+    /** Decodes [uri] so that its long side is at least [side] when the file is that big (at most twice that), over grey. */
+    private fun decodeLong(resolver: ContentResolver, uri: Uri, side: Int): Bitmap? {
+        val bounds = BitmapFactory.Options()
+        bounds.inJustDecodeBounds = true
+        val boundsStream = resolver.openInputStream(uri) ?: return null
+        boundsStream.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth < MIN_DECODE_SIDE || bounds.outHeight < MIN_DECODE_SIDE) return null
+        val opts = BitmapFactory.Options()
+        opts.inSampleSize = sampleSizeForLongSide(bounds.outWidth, bounds.outHeight, side)
+        opts.inPreferredConfig = Bitmap.Config.ARGB_8888
+        return resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+    }
+
+    /**
+     * Luma picture with its long side at [side]; a smaller file keeps its size unless [grow].
+     * Null when it cannot be decoded.
+     */
+    fun grayLong(resolver: ContentResolver, uri: Uri, side: Int, grow: Boolean = false): CopyMatch.Gray? {
+        var bitmap: Bitmap? = null
+        try {
+            val d = decodeLong(resolver, uri, side) ?: return null
+            bitmap = d
+            val long = max(d.width, d.height)
+            val work = if (long < side && !grow || long == side) d else {
+                Bitmap.createScaledBitmap(d, max(1, (d.width.toFloat() * side / long).roundToInt()), max(1, (d.height.toFloat() * side / long).roundToInt()), true)
+            }
+            if (work !== d) {
+                d.recycle()
+                bitmap = work
+            }
+            val w = work.width
+            val h = work.height
+            val px = IntArray(w * h)
+            work.getPixels(px, 0, w, 0, 0, w, h)
+            return CopyMatch.Gray(w, h, FloatArray(w * h) { lumaOf(px[it]).toFloat() })
+        } catch (e: OutOfMemoryError) {
+            // fall through
+        } catch (e: Exception) {
+            // fall through
+        } finally {
+            bitmap?.recycle()
+        }
+        return null
+    }
+
+    /** [size] x [size] picture for the copy model, without plain bars around the photo ([PhotoTrim]). Caller recycles. */
+    fun decodeTrimmed(resolver: ContentResolver, uri: Uri, size: Int): Bitmap? {
+        var bitmap: Bitmap? = null
+        try {
+            var d = decodeLong(resolver, uri, TRIM_DECODE) ?: return null
+            bitmap = d
+            if (d.hasAlpha()) {
+                val flat = Bitmap.createBitmap(d.width, d.height, Bitmap.Config.ARGB_8888)
+                flat.eraseColor(android.graphics.Color.rgb(BACKDROP, BACKDROP, BACKDROP))
+                android.graphics.Canvas(flat).drawBitmap(d, 0f, 0f, null)
+                d.recycle()
+                d = flat
+                bitmap = flat
+            }
+            val long = max(d.width, d.height)
+            val sw = max(8, (d.width.toFloat() * PhotoTrim.SIDE / long).roundToInt())
+            val sh = max(8, (d.height.toFloat() * PhotoTrim.SIDE / long).roundToInt())
+            val small = Bitmap.createScaledBitmap(d, sw, sh, true)
+            val px = IntArray(sw * sh)
+            small.getPixels(px, 0, sw, 0, 0, sw, sh)
+            if (small !== d) small.recycle()
+            for (i in px.indices) px[i] = lumaOf(px[i]).coerceIn(0, 255)
+            val box = PhotoTrim.find(px, sw, sh)
+            if (box != null) {
+                val b = PhotoTrim.scale(box, sw, sh, d.width, d.height)
+                val cut = Bitmap.createBitmap(d, b[0], b[1], b[2] - b[0], b[3] - b[1])
+                if (cut !== d) d.recycle()
+                d = cut
+                bitmap = cut
+            }
+            // by halves first: one big bilinear step would skip pixels
+            while (min(d.width, d.height) >= 2 * size) {
+                val half = Bitmap.createScaledBitmap(d, d.width / 2, d.height / 2, true)
+                d.recycle()
+                d = half
+                bitmap = half
+            }
+            val out = Bitmap.createScaledBitmap(d, size, size, true)
+            if (out === d) bitmap = null
+            return out
+        } catch (e: OutOfMemoryError) {
+            // fall through
+        } catch (e: Exception) {
+            // fall through
+        } finally {
+            bitmap?.recycle()
+        }
+        return null
     }
 
     /** Builds the signature from a [w]x[h] luma image (values 0..255, first w*h entries used). */
@@ -257,6 +353,21 @@ object PerceptualHash {
             for (x in 0 until n) out[row + x] = src[transformIndex(x, y, n, k)]
         }
         return out
+    }
+
+    /** Applies dihedral transform [k] to a picture of any shape. */
+    fun transform(g: CopyMatch.Gray, k: Int): CopyMatch.Gray {
+        if (k == 0) return g
+        val turn = (k and 4) != 0
+        val w = if (turn) g.h else g.w
+        val h = if (turn) g.w else g.h
+        val out = FloatArray(w * h)
+        for (y in 0 until h) for (x in 0 until w) {
+            val x1 = if ((k and 1) != 0) w - 1 - x else x
+            val y1 = if ((k and 2) != 0) h - 1 - y else y
+            out[y * w + x] = g.px[if (turn) x1 * g.w + y1 else y1 * g.w + x1]
+        }
+        return CopyMatch.Gray(w, h, out)
     }
 
     private fun transformGrid(src: FloatArray, dst: FloatArray, n: Int, k: Int) {

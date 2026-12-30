@@ -67,12 +67,24 @@ object CopyMatch {
      * [agree] = part of the blocks with any detail that look the same, [blocks] = their number.
      * [scale] = size of a in b, [turn] = degrees. [wobble] = how far small details are from where one
      * flat picture would have them, in pixels of the coarser picture (middle value of [spots] details):
-     * an edited copy stays below about a third of a pixel, a second shot does not.
+     * an edited copy stays below about a third of a pixel, a second shot does not. [plain] = part of the
+     * common area that has the shade of the background (slips, chats, documents: a third and more),
+     * [worst] = how alike the least alike block is.
      */
     class Match(
         val inliers: Int, val pairs: Int, val overlap: Float, val cover: Float, val agree: Float, val middle: Float, val blocks: Int,
         val scale: Float, val turn: Float, val mirrored: Boolean, val wobble: Float, val spots: Int,
+        val plain: Float, val worst: Float,
     )
+
+    /**
+     * The same photo after editing? Measured (tools/photo) on 5,829 edited copies: 96 % found; of
+     * 55,131 look-alike pairs of different photos 83 pass, nearly all of them buildings and landscapes
+     * photographed twice from one spot. Slips, chats and documents are left out: there a single digit
+     * matters.
+     */
+    fun isCopy(m: Match): Boolean =
+        m.inliers >= 12 && m.spots >= 8 && m.blocks >= 10 && m.wobble <= 0.35f && m.agree >= 0.5f && m.overlap >= 0.75f && m.plain < 0.35f
 
     // ---------------------------------------------------------------- describe
 
@@ -541,6 +553,8 @@ object CopyMatch {
         val all = ArrayList<Float>()
         val va = FloatArray(BLOCK * BLOCK)
         val vb = FloatArray(BLOCK * BLOCK)
+        val shadeA = IntArray(258)
+        val shadeB = IntArray(258)
         for (by in 0 until ny) for (bx in 0 until nx) {
             total++
             var out = false
@@ -558,6 +572,10 @@ object CopyMatch {
             }
             if (out) continue
             inside++
+            for (k in va.indices) {
+                shadeA[va[k].roundToInt() + 1]++
+                shadeB[vb[k].roundToInt() + 1]++
+            }
             var ma = 0f
             var mb = 0f
             for (k in va.indices) {
@@ -589,14 +607,22 @@ object CopyMatch {
         all.sort()
         val areaA = w.toFloat() * h
         val areaB = b.w.toFloat() * b.h / (scale * scale)
-        val common = areaA * inside / max(1, total)
+        val both = areaA * inside / max(1, total)
         return Match(
-            inliers, pairs, common / min(areaA, areaB), common / max(areaA, areaB), if (all.isEmpty()) 0f else good.toFloat() / all.size,
+            inliers, pairs, both / min(areaA, areaB), both / max(areaA, areaB), if (all.isEmpty()) 0f else good.toFloat() / all.size,
             if (all.isEmpty()) 0f else all[all.size / 2], all.size, scale, Math.toDegrees(atan2(t[3], t[0]).toDouble()).toFloat(), mirrored, fine.first, fine.second,
+            min(common(shadeA), common(shadeB)), if (all.isEmpty()) 0f else all[0],
         )
     }
 
     private const val SAME = 0.75f
+
+    /** Part of the most frequent shade (and its two neighbours). */
+    private fun common(n: IntArray): Float {
+        var top = 0
+        for (v in 1..256) top = max(top, n[v - 1] + n[v] + n[v + 1])
+        return top.toFloat() / max(1, n.sum())
+    }
 
     private fun sample(g: Gray, x: Float, y: Float): Float {
         val cx = x.coerceIn(0f, g.w - 1.001f)
@@ -619,7 +645,7 @@ object CopyMatch {
     }
 
     /** 3x3 binomial. */
-    private fun blur(g: Gray): Gray {
+    internal fun blur(g: Gray): Gray {
         val w = g.w
         val h = g.h
         val t = FloatArray(w * h)
