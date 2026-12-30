@@ -35,7 +35,7 @@ fun main(args: Array<String>) {
         Ssim.compute(PerceptualHash.transformGray(sigs[a].gray32, 32, k), sigs[b].gray32) >= 0.683f }
     t = System.nanoTime()
     val res = lines.map { (a, b) -> pool.submit<String> {
-        val m = CopyMatch.match(pts[a]!!, pts[b]!!) { CopyMatch.describe(CopyMatch.mirror(pts[a]!!.gray)) }
+        val m = CopyMatch.match(pts[a]!!, pts[b]!!) { CopyMatch.describe(CopyMatch.mirror(pts[a]!!.gray())) }
         val h = if (hash(a, b)) 1 else 0
         if (m == null) "$a $b 0 0 0 0 0 0 0 1 0 0 9 $h" else "$a $b ${m.inliers} ${m.pairs} ${m.overlap} ${m.cover} ${m.agree} ${m.middle} ${m.blocks} ${m.scale} ${m.turn} ${if (m.mirrored) 1 else 0} ${m.off} $h"
     } }.map { it.get() }

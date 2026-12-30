@@ -43,17 +43,22 @@ object CopyMatch {
     /** Luma picture, values 0..255. */
     class Gray(val w: Int, val h: Int, val px: FloatArray)
 
-    /** Corners of a picture ([x], [y] in its pixels, [level] = scale found at) and what is needed to compare it. */
+    /**
+     * Corners of a [w] x [h] picture ([x], [y] in its pixels, [level] = scale found at) and what is
+     * needed to compare them. [luma] = the picture itself, one byte per pixel.
+     */
     class Points(
-        val gray: Gray, val n: Int, val x: FloatArray, val y: FloatArray, val level: ByteArray, val angle: FloatArray, val bits: LongArray,
+        val w: Int, val h: Int, val luma: ByteArray, val n: Int,
+        val x: FloatArray, val y: FloatArray, val level: ByteArray, val angle: FloatArray, val bits: LongArray,
     ) {
-        /** The picture at half, quarter, ... size, for comparing at the same sharpness. */
-        internal val halves: Array<Gray> by lazy {
-            val l = ArrayList<Gray>()
-            l.add(blur(gray))
-            while (l.size < 5 && min(l.last().w, l.last().h) >= 32) l.add(half(l.last()))
-            l.toTypedArray()
-        }
+        fun gray() = Gray(w, h, FloatArray(w * h) { (luma[it].toInt() and 0xFF).toFloat() })
+    }
+
+    /** The picture at full, half, quarter, ... size down to [level], for comparing at the same sharpness. */
+    private fun shrunk(p: Points, level: Int): Gray {
+        var g = blur(p.gray())
+        for (k in 0 until level) if (min(g.w, g.h) >= 32) g = half(g)
+        return g
     }
 
     /**
@@ -140,7 +145,7 @@ object CopyMatch {
                 n++
             }
         }
-        return Points(g, n, x, y, lv, an, bits)
+        return Points(g.w, g.h, ByteArray(g.w * g.h) { g.px[it].roundToInt().coerceIn(0, 255).toByte() }, n, x, y, lv, an, bits)
     }
 
     /** The strongest corners, spread over the picture; positions as y * w + x. */
@@ -397,16 +402,16 @@ object CopyMatch {
 
     /** Lays [a] over [b] with [t] and compares block by block, at the sharpness of the less sharp one. */
     private fun compare(a: Points, b: Points, t: FloatArray, scale: Float, inliers: Int, pairs: Int, mirrored: Boolean, off: Float): Match {
-        val w = a.gray.w
-        val h = a.gray.h
+        val w = a.w
+        val h = a.h
         // one step in pixels of a: at least about two pixels of the coarser picture, at most 28 blocks along a side
         val step = max(2f * max(1f, 1f / scale), max(w, h) / (28f * BLOCK) )
-        val la = (ln(step) / ln(2f)).roundToInt().coerceIn(0, a.halves.size - 1)
-        val lb = (ln(step * scale) / ln(2f)).roundToInt().coerceIn(0, b.halves.size - 1)
-        val ga = a.halves[la]
-        val gb = b.halves[lb]
-        val fa = 1f / (1 shl la)
-        val fb = 1f / (1 shl lb)
+        val la = (ln(step) / ln(2f)).roundToInt().coerceIn(0, 4)
+        val lb = (ln(step * scale) / ln(2f)).roundToInt().coerceIn(0, 4)
+        val ga = shrunk(a, la)
+        val gb = shrunk(b, lb)
+        val fa = ga.w.toFloat() / w
+        val fb = gb.w.toFloat() / b.w
         val nx = (w / step).toInt() / BLOCK
         val ny = (h / step).toInt() / BLOCK
         var inside = 0
@@ -423,7 +428,7 @@ object CopyMatch {
                 val py = (by * BLOCK + k / BLOCK + 0.5f) * step
                 val qx = t[0] * px + t[1] * py + t[2]
                 val qy = t[3] * px + t[4] * py + t[5]
-                if (qx < 1f || qy < 1f || qx > b.gray.w - 2f || qy > b.gray.h - 2f) {
+                if (qx < 1f || qy < 1f || qx > b.w - 2f || qy > b.h - 2f) {
                     out = true
                     break
                 }
@@ -462,7 +467,7 @@ object CopyMatch {
         }
         all.sort()
         val areaA = w.toFloat() * h
-        val areaB = b.gray.w.toFloat() * b.gray.h / (scale * scale)
+        val areaB = b.w.toFloat() * b.h / (scale * scale)
         val common = areaA * inside / max(1, total)
         return Match(
             inliers, pairs, common / min(areaA, areaB), common / max(areaA, areaB), if (all.isEmpty()) 0f else good.toFloat() / all.size,
