@@ -34,7 +34,7 @@ class PeopleClusterer(private val cfg: Config = Config()) {
 
     data class Config(
         /** Average similarity needed to join two groups. */
-        val join: Float = 0.38f,
+        val join: Float = 0.40f,
         /** This part of each group (at least 3 faces) must meet the other one in time. */
         val meet: Float = 0.1f,
         /** Groups that do not must be this much more alike. */
@@ -55,9 +55,9 @@ class PeopleClusterer(private val cfg: Config = Config()) {
         /** Added for every step a face is less clear than [CLEAR]: a blurred face is less like everybody. */
         val blur: Float = 0.03f,
         /** Leftover faces from this similarity on are compared together, weighted by how alike they are; 9 = each alone. */
-        val together: Float = 0.45f,
+        val together: Float = 0.40f,
         /** From here on the user is asked whether it is that person. */
-        val guess: Float = 0.35f,
+        val guess: Float = 0.39f,
         /** Leftover faces nobody was guessed for are shown together from this average similarity on. */
         val pile: Float = 0.36f,
         /** Neighbours looked at per face. */

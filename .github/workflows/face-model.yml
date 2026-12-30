@@ -54,5 +54,8 @@ jobs:
           git fetch -q --depth 1 origin tag v1.11; git show v1.11:app/src/main/java/com/meclean/app/face/PeopleClusterer.kt > /tmp/PeopleClusterer.kt
           kotlinc /tmp/PeopleClusterer.kt tools/face/MadeOld.kt tools/face/MeasureHard.kt tools/face/MeasureLeft.kt -include-runtime -d /tmp/old.jar 2>&1 | grep -v warning || true
           kotlinc app/src/main/java/com/meclean/app/face/PeopleClusterer.kt tools/face/MadeNew.kt tools/face/MeasureHard.kt tools/face/MeasureLeft.kt -include-runtime -d /tmp/new.jar 2>&1 | grep -v warning || true
+          java -Xmx8g -cp /tmp/old.jar MeasureLeftKt /tmp/bin1 "1.11"
+          java -Xmx8g -cp /tmp/new.jar MeasureLeftKt /tmp/bin1 "new sorting, old reading"
           java -Xmx8g -cp /tmp/new.jar MeasureLeftKt /tmp/bin "new" sweep
+          java -Xmx8g -cp /tmp/old.jar MeasureHardKt /tmp/bin1 "1.11"
           java -Xmx8g -cp /tmp/new.jar MeasureHardKt /tmp/bin "new" sweep

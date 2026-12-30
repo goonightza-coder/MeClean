@@ -6,9 +6,10 @@ fun made(f: F, held: Int, before: Int, not: IntArray = IntArray(0)) = PeopleClus
 
 fun sweeps(tests: Map<String, List<Album>>) {
     val b = Config()
-    fun sweep(what: String, l: List<Pair<String, Config>>, k: Int) { println("########## $what"); for ((n, a) in tests) { println("== $n"); for ((t, c) in l) rounds(a, c, k).let { r -> println("%-26s ".format(t) + r[0].text()); println("%-26s ".format("  confirmed") + r[k].text()) } } }
-    val l = ArrayList<Pair<String, Config>>()
-    for (j in listOf(.38f, .40f, .42f)) for (n in listOf(.46f, .48f, .50f)) l.add("join $j name $n" to b.copy(join = j, name = n, guess = .39f))
-    l.add("join .40 far .06" to b.copy(join = .40f, far = .06f, name = .48f, guess = .39f)); l.add("join .40 together .40" to b.copy(join = .40f, together = .40f, name = .48f, guess = .39f)); l.add("join .40 blur .02" to b.copy(join = .40f, blur = .02f, name = .48f, guess = .39f)); l.add("join .40 common .8" to b.copy(join = .40f, common = .8f, name = .48f, guess = .39f)); l.add("join .40 ask .28" to b.copy(join = .40f, ask = .28f, name = .48f, guess = .39f))
-    sweep("together", l, 1)
+    fun sweep(what: String, l: List<Pair<String, Config>>, k: Int) { println("########## $what"); for ((n, a) in tests) { println("== $n"); for ((t, c) in l) println("%-10s ".format(t) + rounds(a, c, k)[k].text()) } }
+    sweep("bar for naming", listOf(.40f, .43f, .46f, .50f, .54f).map { "$it" to b.copy(name = it) }, 0)
+    sweep("bar for guessing", listOf(.35f, .37f, .39f, .41f).map { "$it" to b.copy(guess = it) }, 1)
+    sweep("speaking together", listOf(.35f, .40f, .45f, .50f, .55f, 9f).map { "$it" to b.copy(together = it) }, 0)
+    sweep("blur", listOf(0f, .02f, .03f, .04f).map { "$it" to b.copy(blur = it) }, 0)
+    sweep("piles", listOf(.28f, .32f, .36f, .40f, .44f).map { "$it" to b.copy(pile = it) }, 0)
 }
