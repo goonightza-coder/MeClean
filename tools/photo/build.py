@@ -2,7 +2,7 @@
 tsv: file, set, group (same photo), scene (same place or moment), edit
 """
 import glob, os, random, re, sys, tarfile, urllib.request, urllib.parse, zipfile, io
-import concurrent.futures as cf
+import concurrent.futures as cf, multiprocessing
 from PIL import Image, ImageOps
 sys.path.insert(0, os.path.dirname(__file__)); import edits
 OUT = sys.argv[1]; os.makedirs(OUT + "/img", exist_ok=True); T = "/tmp/src"; os.makedirs(T, exist_ok=True)
@@ -35,7 +35,7 @@ n = 0
 for part in ("jpg1", "jpg2"):
     tarfile.open(get(f"ftp://ftp.inrialpes.fr/pub/lear/douze/data/{part}.tar.gz", f"{T}/{part}.tgz")).extractall(T + "/ho", filter="data")
 def shrink(f): edits.fit(Image.open(f).convert("RGB"), 1600).save(f, quality=93); return f
-with cf.ProcessPoolExecutor() as p: hols = list(p.map(shrink, sorted(glob.glob(T + "/ho/**/*.jpg", recursive=True)), chunksize=8))
+with cf.ProcessPoolExecutor(mp_context=multiprocessing.get_context('fork')) as p: hols = list(p.map(shrink, sorted(glob.glob(T + "/ho/**/*.jpg", recursive=True)), chunksize=8))
 for f in hols: lib.append((f, "holidays", "h" + os.path.basename(f), "ho" + os.path.basename(f)[:4])); n += 1
 print("holidays", n, "scenes", len({x[3] for x in lib if x[1] == "holidays"}))
 z = zipfile.ZipFile(get("http://images.cocodataset.org/zips/val2017.zip", T + "/coco.zip"))
@@ -51,6 +51,6 @@ def work(a):
     if ed: o += [(save(edits.make(edits.fit(im, 1600), e, k * 100 + i), f"b{k}_{e.__name__}"), st, g, sc, e.__name__) for i, e in enumerate(edits.ALL)]
     return o
 jobs = [(k, x, True) for k, x in enumerate(base[:80])] + [(k + 80, x, False) for k, x in enumerate(base[80:])] + [(k + 1000, x, id(x) in edited) for k, x in enumerate(lib)]
-with cf.ProcessPoolExecutor() as p:
+with cf.ProcessPoolExecutor(mp_context=multiprocessing.get_context('fork')) as p:
     for o in p.map(work, jobs, chunksize=8): rows += o
 open(OUT + "/list.tsv", "w").write("\n".join("\t".join(r) for r in rows)); print(len(rows), "pictures")
