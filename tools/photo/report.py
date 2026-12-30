@@ -56,6 +56,7 @@ x = f(N); ap = [m for m in E if m.startswith("app")][0]; S = E[ap][lib] @ E[ap][
 print(f"THE APP: proposed {near.mean() * 100:.1f}%, confirmed {f(P).mean() * 100:.1f}%, both {(near & f(P)).mean() * 100:.1f}%, with what the hashes find {((near & f(P)) | old).mean() * 100:.1f}%; wrong {x.sum()} of {len(x)}:", {str(k): int((x & (st[ca[:, 0]] == k)).sum()) for k in set(st)}, "another scene", int((x & ~same).sum()))
 print("edit         1.10  second look  inliers p10  agree p10/median  wobble median/p95")
 for e in names: k = ed[q] == e; print(f"{e:12s} {v110[k].mean() * 100:4.0f} {f(P)[k].mean() * 100:6.0f} {np.percentile(P[k, 2], 10):8.0f} {np.percentile(P[k, 6], 10):8.2f} {np.median(P[k, 6]):.2f} {np.median(P[k, 12]):6.2f} {np.percentile(P[k, 12], 95):.2f}")
+print("the rest of the bigger one is plain:", {e: round(float(P[ed[q] == e, 18].mean()), 2) for e in ("screenshot", "frame", "crop50", "crop30", "story", "strong")})
 print("wrong ones: names, set, scenes, inliers pairs overlap cover agree middle blocks scale turn mirrored wobble hash spots")
 k = np.where(f(N))[0]; k = k[np.argsort(-N[k, 6])]
 for i in k[:12]: a, b = ca[i]; print(R[a][0], R[b][0], st[a], sc[a], sc[b], np.round(N[i, 2:], 2).tolist(), " ".join(f"{m[:8]}={float(E[m][a] @ E[m][b]):.2f}" for m in E))

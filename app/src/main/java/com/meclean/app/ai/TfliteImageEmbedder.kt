@@ -26,6 +26,8 @@ import kotlin.math.sqrt
  * The model is downloaded at build time by scripts/fetch-model.sh and is optional:
  * when the asset is missing [isAvailable] is false and the app works without AI matching.
  *
+ * Second model: photo_copy.tflite (SSCD, finds edited copies, input -1..1), see assets/photo_copy_LICENSE.txt.
+ *
  * Input geometry, input/output data types and (when present) the input normalisation from the
  * model's TFLite metadata are read at runtime, so any similar NHWC/NCHW RGB embedding model with
  * float32 / uint8 / int8 input works. Without metadata, float input is scaled to [-1, 1].

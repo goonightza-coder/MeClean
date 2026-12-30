@@ -1,7 +1,7 @@
 Model that finds edited copies of a photo ("แต่งภาพ/ต่างบางจุด").
 
 photo_copy.tflite: SSCD (sscd_disc_mixup), "A Self-Supervised Descriptor for Image Copy Detection", Pizzi et al., CVPR 2022,
-https://github.com/facebookresearch/sscd-copy-detection. Converted to TensorFlow Lite with 8 bit weights by tools/photo/convert.py, otherwise unchanged.
+https://github.com/facebookresearch/sscd-copy-detection. Converted to TensorFlow Lite with 16 bit weights by tools/photo/convert.py, otherwise unchanged.
 
 MIT License
 

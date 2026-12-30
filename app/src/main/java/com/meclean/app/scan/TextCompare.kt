@@ -54,10 +54,12 @@ internal object TextCompare {
         return worst
     }
 
+    fun tooLong(w: Int, h: Int): Boolean = max(w, h) > LONGEST * min(w, h)
+
     /** True when some writing differs or cannot be compared (another shape, too long). */
     fun different(a: CopyMatch.Gray, b: CopyMatch.Gray): Boolean =
         abs(a.w - b.w) > max(4, a.w / 100) || abs(a.h - b.h) > max(4, a.h / 100) ||
-            max(a.w, a.h) > LONGEST * min(a.w, a.h) || worst(a, b) < SAME
+            tooLong(a.w, a.h) || worst(a, b) < SAME
 
     private val ORDER = (-MOVE..MOVE).flatMap { y -> (-MOVE..MOVE).map { x -> intArrayOf(x, y) } }.sortedBy { abs(it[0]) + abs(it[1]) }
 

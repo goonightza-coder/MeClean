@@ -1,7 +1,7 @@
 name: Photo model
 on:
   push:
-    branches: [photo-model]
+    branches: [none]
 permissions:
   contents: read
 jobs:
@@ -59,7 +59,7 @@ jobs:
         with: {pattern: "emb-*", path: /tmp/emb, merge-multiple: true}
       - run: |
           pip install -q numpy pillow; mkdir -p /tmp/w; S=app/src/main/java/com/meclean/app/scan
-          kotlinc $S/CopyMatch.kt $S/PerceptualHash.kt $S/Sharpness.kt $S/Ssim.kt tools/photo/stubs/*.kt tools/photo/MeasureCopy.kt -include-runtime -d /tmp/w/m.jar 2>&1 | grep -v warning || true
+          kotlinc $S/CopyMatch.kt $S/PhotoTrim.kt $S/PerceptualHash.kt $S/Sharpness.kt $S/Ssim.kt tools/photo/stubs/*.kt tools/photo/MeasureCopy.kt -include-runtime -d /tmp/w/m.jar 2>&1 | grep -v warning || true
           python tools/photo/report.py /tmp/set /tmp/emb /tmp/w
   app:
     needs: photos

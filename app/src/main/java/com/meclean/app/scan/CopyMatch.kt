@@ -86,6 +86,20 @@ object CopyMatch {
     fun isCopy(m: Match): Boolean =
         m.inliers >= 12 && m.spots >= 8 && m.blocks >= 10 && m.wobble <= 0.35f && m.agree >= 0.5f && m.overlap >= 0.75f && m.plain < 0.35f
 
+    /**
+     * Whether what the bigger of the two pictures shows around the common part is only plain bars: a
+     * gallery screenshot, a white frame. Not so for the full photo of a crop, or a collage.
+     */
+    fun restIsPlain(a: Points, b: Points, m: Match): Boolean {
+        val areaA = a.w.toFloat() * a.h * m.scale * m.scale
+        val areaB = b.w.toFloat() * b.h
+        val big = if (areaA > areaB) a else b
+        val k = PhotoTrim.SIDE.toFloat() / max(big.w, big.h)
+        val s = resize(big.gray(), max(8, (big.w * k).roundToInt()), max(8, (big.h * k).roundToInt()))
+        val box = PhotoTrim.find(IntArray(s.w * s.h) { s.px[it].roundToInt().coerceIn(0, 255) }, s.w, s.h) ?: return false
+        return (box[2] - box[0]).toFloat() * (box[3] - box[1]) / (s.w * s.h) <= 1.25f * m.cover
+    }
+
     /** A slip, chat or document as a whole: two of them never pass [isCopy], so they need not be compared. */
     fun isPage(p: Points): Boolean {
         val n = IntArray(258)

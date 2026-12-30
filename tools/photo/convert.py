@@ -1,5 +1,6 @@
 """convert.py MODEL SIZE SET OUT: PyTorch -> TensorFlow Lite. Input 1 x SIZE x SIZE x 3 RGB -1..1, output the
-normalised vector. Writes MODEL_SIZE_{f16,dyn,int8}.tflite (weights halved / 8 bit weights / all 8 bit).
+normalised vector. The app uses f16: its TFLite 2.16.1 runs that with XNNPACK, but dyn 100 times slower
+(6 s a picture on the emulator). Writes MODEL_SIZE_{f16,dyn,int8}.tflite (weights halved / 8 bit weights / all 8 bit).
 
 sscd_disc_mixup  MIT, (c) Meta     https://github.com/facebookresearch/sscd-copy-detection
 isc_ft_v107      MIT, (c) lyakaap  https://github.com/lyakaap/ISC21-Descriptor-Track-1st
