@@ -10,7 +10,7 @@ def sh(c, t=120): return subprocess.run(c, shell=True, capture_output=True, text
 R = [l.split("\t") for l in open(D + "/list.tsv").read().split("\n")]
 op = lambda r: Image.open(f"{D}/img/{r[0]}").convert("RGB")
 truth = {}   # file name -> photo it was made from
-def put(im, name, g, q=92, folder="Photos"): im.save(f"{A}/{folder}/{name}.jpg", quality=q); truth[name + ".jpg"] = g
+def put(im, name, g, q=92, folder="Photos"): im.save(f"{A}/{folder}/{name}.jpg", quality=q); truth[name + ".jpg"] = g; when = time.time() - (90000 if "original" in name or name.endswith("_slip") else 3600); os.utime(f"{A}/{folder}/{name}.jpg", (when, when))
 cd = [r for r in R if r[1] == "copydays" and r[4] == ""]; coco = [r for r in R if r[1] == "coco" and r[4] == ""]
 kinds = [edits.warm, edits.bw, edits.dark, edits.crop50, edits.caption, edits.screenshot, edits.combo, edits.frame, edits.mirror, edits.story]
 for k, r in enumerate(cd[:30]):
@@ -78,13 +78,14 @@ def judge(tagname):
     for g in G:
         n = [i["n"] for i in g["items"]]
         if g["kind"] != "BLURRY" and len({truth.get(x, x) for x in n}) > 1: print("   mixed", g["kind"], n)
+    print("   edited groups that keep a cropped, framed or filtered one although the original is in it:", [[i["n"] for i in g["items"]] for g in G if g["kind"] == "EDITED" and any("original" in i["n"] and not i["k"] for i in g["items"])])
     print("   slips:", [(g["kind"], [i["n"] for i in g["items"]]) for g in G if g["items"][0]["n"][0] == "S" and g["kind"] != "BLURRY"])
     print("   kept in edited groups:", collections.Counter(re.sub(r"^\w\d+_?", "", i["n"]) for g in G if g["kind"] == "EDITED" for i in g["items"] if i["k"]))
 scan("before")
 print(sh(f"adb install -r -g {apk}", 300)); sh(MAIN); time.sleep(5); show("home after the update"); judge("old result after the update")
 scan("new"); print("database version", sh("adb shell \"sqlite3 /data/data/com.meclean.app/databases/meclean_scan_cache.db 'PRAGMA user_version; SELECT COUNT(*), SUM(copy_emb IS NOT NULL), SUM(copy_failed), SUM(p_hash<>0) FROM image_cache; SELECT note & 15, COUNT(*) FROM copy_pairs GROUP BY note & 15;'\""))
 tap("เลือกทั้งหมด", 3); show("what to pick"); tap("ยกเลิก", 2)
-tap("คล้ายกัน", 2); show("similar only"); tap("เลือกทั้งหมด", 3); show("what to pick, similar only"); tap("^แต่งภาพ", 1); show("edited ticked"); tap("^เลือก ", 3); show("picked with a note")
+b = [b for a, b in texts() if a == "คล้ายกัน"]; b and sh(f"adb shell input tap {(b[0][0]+b[0][2])//2} {(b[0][1]+b[0][3])//2}"); time.sleep(2); show("similar only"); tap("เลือกทั้งหมด", 3); show("what to pick, similar only"); tap("^แต่งภาพ", 1); show("edited ticked"); tap("^เลือก ", 3); show("picked with a note")
 tap("ตรวจสอบ", 4); show("one group")
 scan("again")
 # stop in the middle, then finish

@@ -69,6 +69,9 @@ class DuplicateEngine(
     /** Those of [knownPairs] that were needed again, and the new ones. */
     private val usedPairs = PairBook()
 
+    /** Ids of pictures that hold a copy of another one with something plain or foreign around it. */
+    private val decorated = HashSet<Long>()
+
     /** New ones not stored yet: a scan may take long and be stopped any time. */
     private val newPairs = PairBook()
 
@@ -135,6 +138,7 @@ class DuplicateEngine(
         knownPairs = withContext(Dispatchers.IO) { cache.loadPairs() }
         usedPairs.clear()
         newPairs.clear()
+        decorated.clear()
         checkActive()
 
         // ---- b. exact duplicates
@@ -802,6 +806,11 @@ class DuplicateEngine(
             copiesOf.getOrPut(a) { ArrayList() }.add(b)
             copiesOf.getOrPut(b) { ArrayList() }.add(a)
         }
+        // photos in a frame, a story or a gallery screenshot have more pixels, but not of the photo
+        for ((a, l) in copiesOf) for (b in l) {
+            val v = view(images[a], images[b])
+            if (!v.otherIsBigger && v.cover in 0.001f..FRAMED && (v.bare || v.size < 0.95f)) decorated.add(images[a].id)
+        }
         val taken = HashSet<Int>()
         val gone = HashSet<RawGroup>()
         val made = ArrayList<RawGroup>()
@@ -844,7 +853,7 @@ class DuplicateEngine(
             } else {
                 members.add(centre)
             }
-            made.add(RawGroup(MatchKind.EDITED, 100, members.toArray()))
+            made.add(RawGroup(MatchKind.EDITED, 100, members.toArray(), centre))
         }
         // all at once: nothing may fail halfway and leave a picture in two groups
         raw.removeAll { it in gone }
@@ -886,7 +895,7 @@ class DuplicateEngine(
         val yes = m != null && CopyMatch.isCopy(m)
         var note = PAIR_COPY
         if (m != null && yes) {
-            if (m.cover < WHOLE && CopyMatch.restIsPlain(px, py, m)) note = note or PAIR_BARE
+            if (m.cover < FRAMED && CopyMatch.restIsPlain(px, py, m)) note = note or PAIR_BARE
             note = note or (PAIR_COPY shl 1) or ((m.scale * 1000).toLong().coerceIn(1, 0xFFFF) shl SCALE_AT) or ((m.cover * 255).toLong().coerceIn(0, 255) shl COVER_AT)
         }
         remember(x, y, note)
@@ -1272,7 +1281,8 @@ class DuplicateEngine(
         sigs: Array<ImageSignature?>,
         comparator: Comparator<Int>,
     ): DuplicateGroup {
-        val ordered = r.members.toList().sortedWith(comparator)
+        val sorted = r.members.toList().sortedWith(comparator)
+        val ordered = if (r.keep >= 0) listOf(r.keep) + sorted.filter { it != r.keep } else sorted
         val keepFirst = r.kind != MatchKind.BLURRY
         val items = ArrayList<GroupItem>(ordered.size)
         for ((pos, idx) in ordered.withIndex()) {
@@ -1339,13 +1349,15 @@ class DuplicateEngine(
     }
 
     /**
-     * "Better to keep" among edited copies: screenshots of a photo last, then the user's rules without
+     * "Better to keep" among edited copies: screenshots, frames and stories with the photo in them last, then the user's rules without
      * sharpness (a filter makes sharper, not better), then the older file, which is the original.
      */
     private fun copyComparator(rules: List<String>, images: List<MediaImage>): Comparator<Int> {
         val byRules = keepComparator(rules.filter { it.trim().uppercase() != "SHARPEST" }, images, arrayOfNulls(images.size), older = true)
-        return Comparator<Int> { a, b -> compareValues(isScreenshot(images[a]), isScreenshot(images[b])) }.then(byRules)
+        return Comparator<Int> { a, b -> compareValues(isWrapped(images[a]), isWrapped(images[b])) }.then(byRules)
     }
+
+    private fun isWrapped(m: MediaImage): Boolean = m.id in decorated || isScreenshot(m)
 
     /** Straight from the camera, so not a slip or a saved picture. */
     private fun isCamera(m: MediaImage): Boolean {
@@ -1441,7 +1453,8 @@ class DuplicateEngine(
     // nested helper types
     // =====================================================================================
 
-    private class RawGroup(val kind: MatchKind, val similarity: Int, val members: IntArray)
+    /** [keep] = the member all others were compared with, when only that one may be kept; else -1. */
+    private class RawGroup(val kind: MatchKind, val similarity: Int, val members: IntArray, val keep: Int = -1)
 
     private class IntList(initialCapacity: Int = 16) {
         private var data = IntArray(max(1, initialCapacity))
@@ -1867,6 +1880,7 @@ class DuplicateEngine(
         /** Copies the kept picture shows with less than this part of their own width stay out of its group. */
         private const val MIN_VIEW = 0.7f
         private const val WHOLE = 0.6f
+        private const val FRAMED = 0.92f
         private const val PAIRS_AT_ONCE = 2000
         private const val SCALE_AT = 8
         private const val COVER_AT = 24
