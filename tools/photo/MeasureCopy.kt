@@ -10,7 +10,7 @@ import java.util.concurrent.Future
 /**
  * MeasureCopyKt pack.bin pairs.txt out.txt
  * pack: int count, then per picture int w, int h, w*h luma bytes. pairs: "a b" per line.
- * out: a b inliers pairs overlap cover agree middle blocks scale turn mirrored wobble hash (1 = found by the hashes at 90 %) spots plain worst
+ * out: a b inliers pairs overlap cover agree middle blocks scale turn mirrored wobble hash (1 = found by the hashes at 90 %) spots plain worst copy (1 = the app says yes)
  */
 fun main(args: Array<String>) {
     val pics = DataInputStream(File(args[0]).inputStream().buffered(1 shl 20)).use { d ->
@@ -37,7 +37,7 @@ fun main(args: Array<String>) {
     val res = lines.map { (a, b) -> pool.submit<String> {
         val m = CopyMatch.match(pts[a]!!, pts[b]!!) { CopyMatch.describe(CopyMatch.mirror(pts[a]!!.gray())) }
         val h = if (hash(a, b)) 1 else 0
-        if (m == null) "$a $b 0 0 0 0 0 0 0 1 0 0 9 $h 0 0 0" else "$a $b ${m.inliers} ${m.pairs} ${m.overlap} ${m.cover} ${m.agree} ${m.middle} ${m.blocks} ${m.scale} ${m.turn} ${if (m.mirrored) 1 else 0} ${m.wobble} $h ${m.spots} ${m.plain} ${m.worst}"
+        if (m == null) "$a $b 0 0 0 0 0 0 0 1 0 0 9 $h 0 0 0 0" else "$a $b ${m.inliers} ${m.pairs} ${m.overlap} ${m.cover} ${m.agree} ${m.middle} ${m.blocks} ${m.scale} ${m.turn} ${if (m.mirrored) 1 else 0} ${m.wobble} $h ${m.spots} ${m.plain} ${m.worst} ${if (CopyMatch.isCopy(m)) 1 else 0}"
     } }.map { it.get() }
     println("match ${"%.1f".format((System.nanoTime() - t) / 1e6 * cpu / lines.size)} ms/pair, ${lines.size} pairs")
     File(args[2]).writeText(res.joinToString("\n"))
